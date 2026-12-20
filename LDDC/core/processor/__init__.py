@@ -24,6 +24,21 @@ from LDDC.core.processor.enhanced_lrc import (
     target_langs_for_language,
 )
 
+from LDDC.core.processor.script_converter import (
+    ScriptConvertMode,
+    convert_script_text,
+    cyrillic_to_traditional_mongolian,
+    mongolian_to_latin,
+    tibetan_to_phonetic,
+    tibetan_to_wylie,
+    traditional_to_cyrillic_mongolian,
+)
+from LDDC.core.processor.track_classifier import (
+    TrackScript,
+    classify_lrc_tracks,
+    classify_track_script,
+    is_romanization_text,
+)
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
@@ -80,18 +95,29 @@ __all__ = [
     "DetectedLanguage",
     "LineCategory",
     "ProcessOptions",
+    "ScriptConvertMode",
+    "TrackScript",
     "ZhConvertMode",
+    "classify_lrc_tracks",
     "classify_lyric_texts",
+    "classify_track_script",
     "clean_lrc_text",
     "clean_lyrics_object",
     "collapse_double_enhanced_timestamps",
+    "convert_script_text",
     "convert_zh_lyrics",
     "convert_zh_text",
+    "cyrillic_to_traditional_mongolian",
     "detect_lyrics_language",
     "detect_text_language",
     "format_enhanced_lrc",
     "get_body_lyric_lines",
+    "is_romanization_text",
+    "mongolian_to_latin",
     "process_and_format_lyrics",
     "strip_lrc_timestamps",
     "target_langs_for_language",
+    "tibetan_to_phonetic",
+    "tibetan_to_wylie",
+    "traditional_to_cyrillic_mongolian",
 ]

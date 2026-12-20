@@ -119,14 +119,11 @@ def lrc2mdata(lrc: str, source: Source | None = None) -> tuple[dict[str, str], M
 
     if not lrc_lists:
         return {}, MultiLyricsData({})
-    if len(lrc_lists) == 1:
-        return tags, MultiLyricsData({"orig": lrc_lists[0]})
 
-    if len(lrc_lists) == 2:
-        if judge_lyrics_type(lrc_lists[0]) == LyricsType.VERBATIM and judge_lyrics_type(lrc_lists[1]) == LyricsType.VERBATIM:
-            return tags, MultiLyricsData({"roma": lrc_lists[0], "orig": lrc_lists[1]})
-        return tags, MultiLyricsData({"orig": lrc_lists[0], "ts": lrc_lists[1]})
-    return tags, MultiLyricsData({"roma": lrc_lists[0], "orig": lrc_lists[1], "ts": lrc_lists[2]})
+    # 结合脚本与罗马音识别算法自动标注 orig / ts / roma，支持所有 5 种轨道组合
+    from LDDC.core.processor.track_classifier import classify_lrc_tracks
+
+    return tags, classify_lrc_tracks(lrc_lists)
 
 
 def lrc2data(lrc: str, source: Source | None = None) -> tuple[dict[str, str], LyricsData]:

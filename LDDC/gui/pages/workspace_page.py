@@ -590,8 +590,8 @@ class WorkspacePage(QWidget):
 
         if res.success:
             entry.status_text = "已完成"
-            if res.origin in (MatchOrigin.CLOUD_VERBATIM, MatchOrigin.CLOUD_LINE):
-                entry.origin_text = "云端"
+            if res.origin in (MatchOrigin.CLOUD_VERBATIM, MatchOrigin.CLOUD_LINE, MatchOrigin.CLOUD_UNION_MERGED):
+                entry.origin_text = "云端" if res.origin != MatchOrigin.CLOUD_UNION_MERGED else "并集"
             elif res.origin in (MatchOrigin.SMART_ASR_ALIGN, MatchOrigin.SMART_LOUDNESS_ALIGN):
                 entry.origin_text = "智能"
             else:
@@ -709,8 +709,16 @@ class WorkspacePage(QWidget):
         if cand.verification:
             v = cand.verification
             pct = int(round(v.total_score * 100))
+            if v.orig_score is not None:
+                track_txt = f"原文 {int(round(v.orig_score * 100))}%"
+            elif v.roma_score is not None:
+                track_txt = f"注音 {int(round(v.roma_score * 100))}%"
+            elif v.cross_phonetic_score is not None:
+                track_txt = f"跨轨 {int(round(v.cross_phonetic_score * 100))}%"
+            else:
+                track_txt = f"综合 {pct}%"
             ver_txt = "匹配通过" if v.is_match else v.reason
-            self.candScoreLabel.setText(f"版本一致性 {pct}%  {ver_txt}")
+            self.candScoreLabel.setText(f"{track_txt}  {ver_txt}")
         else:
             self.candScoreLabel.setText(f"元数据匹配分 {int(round(cand.meta_score))}")
 

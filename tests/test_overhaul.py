@@ -132,7 +132,7 @@ class TestCreditCleaner:
 
 
 class TestEnhancedLRCAndZhConvert:
-    def test_tibetan_other_language_order_and_no_verbatim_on_ts_roma(self) -> None:
+    def test_tibetan_other_language_order_and_verbatim_orig_roma_plain_ts(self) -> None:
         lyr = Lyrics(SongInfo(Source.QM, title="tibetan"))
         lyr["orig"] = LyricsData(
             [
@@ -153,15 +153,33 @@ class TestEnhancedLRCAndZhConvert:
             ],
         )
         lyr["ts"] = LyricsData([LyricsLine(32440, 36440, [LyricsWord(32440, 36440, "小黄你被我捡回家")])])
-        lyr["roma"] = LyricsData([LyricsLine(32440, 36440, [LyricsWord(32440, 36440, "khyö rang nga'i nang mi la gyur wa")])])
+        lyr["roma"] = LyricsData(
+            [
+                LyricsLine(
+                    32440,
+                    36440,
+                    [
+                        LyricsWord(32440, 32940, "khyö "),
+                        LyricsWord(32940, 33440, "rang "),
+                        LyricsWord(33440, 33940, "nga'i "),
+                        LyricsWord(33940, 34440, "nang "),
+                        LyricsWord(34440, 34940, "mi "),
+                        LyricsWord(34940, 35440, "la "),
+                        LyricsWord(35440, 35940, "gyur "),
+                        LyricsWord(35940, 36440, "wa"),
+                    ],
+                ),
+            ],
+        )
         lyr.types["orig"] = LyricsType.VERBATIM
+        lyr.types["roma"] = LyricsType.VERBATIM
 
         out, lang = format_enhanced_lrc(lyr)
         assert lang == DetectedLanguage.OTHER
         assert out.splitlines() == [
             "[00:32.44]<00:32.44>ཁྱོད་<00:32.94>རང་<00:33.44>ངའི་<00:33.94>ནང་<00:34.44>མི་<00:34.94>ལ་<00:35.44>གྱུར་<00:35.94>བ་།<00:36.44>",
             "[00:32.44]小黄你被我捡回家",
-            "[00:32.44]khyö rang nga'i nang mi la gyur wa",
+            "[00:32.44]<00:32.44>khyö <00:32.94>rang <00:33.44>nga'i <00:33.94>nang <00:34.44>mi <00:34.94>la <00:35.44>gyur <00:35.94>wa<00:36.44>",
         ]
 
     def test_chinese_outputs_orig_only_and_english_outputs_orig_plus_ts(self) -> None:

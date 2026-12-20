@@ -40,10 +40,12 @@ from LDDC.core.processor import (
     CreditCleanMode,
     LineCategory,
     ProcessOptions,
+    ScriptConvertMode,
     ZhConvertMode,
     classify_lyric_texts,
     clean_lrc_text,
     collapse_double_enhanced_timestamps,
+    convert_script_text,
     convert_zh_text,
     process_and_format_lyrics,
     strip_lrc_timestamps,
@@ -69,6 +71,15 @@ _ZH_ITEMS: list[tuple[str, ZhConvertMode]] = [
     ("不转换", ZhConvertMode.NONE),
     ("转为简体", ZhConvertMode.TO_SIMPLIFIED),
     ("转为繁体", ZhConvertMode.TO_TRADITIONAL),
+]
+
+_SCRIPT_ITEMS: list[tuple[str, ScriptConvertMode]] = [
+    ("不转换", ScriptConvertMode.NONE),
+    ("蒙文 西里尔→回鹘式", ScriptConvertMode.MONGOL_CYR_TO_TRAD),
+    ("蒙文 回鹘式→西里尔", ScriptConvertMode.MONGOL_TRAD_TO_CYR),
+    ("蒙文→拉丁注音", ScriptConvertMode.MONGOL_TO_LATIN),
+    ("藏文→拉丁注音", ScriptConvertMode.TIBETAN_TO_PHONETIC),
+    ("藏文→威利转写", ScriptConvertMode.TIBETAN_TO_WYLIE),
 ]
 
 
@@ -326,9 +337,17 @@ class SearchToolsPage(QWidget):
         self.toolZhCombo = ComboBox(bar_card)
         for label, _ in _ZH_ITEMS:
             self.toolZhCombo.addItem(label)
-        self.toolZhCombo.setMinimumWidth(118)
+        self.toolZhCombo.setMinimumWidth(112)
         self.toolZhCombo.currentIndexChanged.connect(self._run_offline_cleaner)
         bl.addWidget(self.toolZhCombo)
+
+        bl.addWidget(BodyLabel("文字转换", bar_card))
+        self.toolScriptCombo = ComboBox(bar_card)
+        for label, _ in _SCRIPT_ITEMS:
+            self.toolScriptCombo.addItem(label)
+        self.toolScriptCombo.setMinimumWidth(158)
+        self.toolScriptCombo.currentIndexChanged.connect(self._run_offline_cleaner)
+        bl.addWidget(self.toolScriptCombo)
 
         bl.addStretch(1)
 
@@ -391,11 +410,13 @@ class SearchToolsPage(QWidget):
             return
         clean_mode = _CLEAN_ITEMS[self.toolCleanCombo.currentIndex()][1]
         zh_mode = _ZH_ITEMS[self.toolZhCombo.currentIndex()][1]
+        script_mode = _SCRIPT_ITEMS[self.toolScriptCombo.currentIndex()][1]
         custom_pats = tuple(cfg["custom_credit_patterns"] or ())
 
         cleaned = clean_lrc_text(raw, mode=clean_mode, custom_patterns=custom_pats)
         cleaned = collapse_double_enhanced_timestamps(cleaned)
         converted = convert_zh_text(cleaned, mode=zh_mode)
+        converted = convert_script_text(converted, mode=script_mode)
         self.cleanedLrcEdit.setPlainText(converted)
 
         plain_lines = [strip_lrc_timestamps(ln) for ln in raw.splitlines() if ln.strip()]

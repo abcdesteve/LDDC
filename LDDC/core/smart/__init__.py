@@ -13,6 +13,7 @@ from LDDC.core.smart.asr_engines import (
     transcribe_audio_with_fallback,
 )
 from LDDC.core.smart.audio_analyzer import AudioAnalysis, analyze_audio_loudness, analyze_pcm_loudness
+from LDDC.core.smart.lyrics_merger import MergeReport, merge_lyrics_union, project_verbatim_timestamps
 from LDDC.core.smart.lyrics_verifier import (
     CandidateMatch,
     VerificationResult,
@@ -42,6 +43,7 @@ __all__ = [
     "JianyingASREngine",
     "LocalWhisperASREngine",
     "MatchOrigin",
+    "MergeReport",
     "OutputMode",
     "PipelineConfig",
     "SongProcessResult",
@@ -51,8 +53,10 @@ __all__ = [
     "analyze_pcm_loudness",
     "create_asr_engine",
     "fetch_and_verify_candidates",
+    "merge_lyrics_union",
     "parse_embedded_lyrics",
     "process_audio_song",
+    "project_verbatim_timestamps",
     "run_smart_alignment_for_song",
     "save_processed_lyrics",
     "tokenize_lyric_line",

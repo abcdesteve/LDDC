@@ -30,10 +30,20 @@ if TYPE_CHECKING:
 
 
 _HAN_CHAR_RE = re.compile(r"[\u4e00-\u9fff\u3400-\u4dbf]")
-_EN_WORD_RE = re.compile(r"[A-Za-z0-9']+")
-# 将一行歌词切分为：(主词/单字, 紧随其后的空格或标点后缀)
-_LYRIC_UNIT_RE = re.compile(r"([\u4e00-\u9fff\u3400-\u4dbf]|[A-Za-z0-9']+)([^\u4e00-\u9fff\u3400-\u4dbfA-Za-z0-9']*)")
-_LEADING_NON_WORD_RE = re.compile(r"^([^\u4e00-\u9fff\u3400-\u4dbfA-Za-z0-9']+)")
+_EN_WORD_RE = re.compile(r"[A-Za-z0-9À-ÖØ-öø-ÿĀ-ž']+")
+# 将一行歌词切分为：(主词/单字/藏语音节, 紧随其后的空格或标点后缀)
+# 支持汉字、假名、韩文音节、藏语音节、西里尔、传统蒙文及带重音拉丁罗马音（如 khyö, nga'i）
+_LYRIC_UNIT_RE = re.compile(
+    r"("
+    r"[\u4e00-\u9fff\u3400-\u4dbf\u3040-\u30ff\uac00-\ud7af]|"
+    r"[\u0f40-\u0fbc]+|"
+    r"[A-Za-z0-9À-ÖØ-öø-ÿĀ-ž\u0400-\u04ff\u1820-\u1877']+"
+    r")"
+    r"([^\u4e00-\u9fff\u3400-\u4dbf\u3040-\u30ff\uac00-\ud7af\u0f40-\u0fbcA-Za-z0-9À-ÖØ-öø-ÿĀ-ž\u0400-\u04ff\u1820-\u1877']*)",
+)
+_LEADING_NON_WORD_RE = re.compile(
+    r"^([^\u4e00-\u9fff\u3400-\u4dbf\u3040-\u30ff\uac00-\ud7af\u0f40-\u0fbcA-Za-z0-9À-ÖØ-öø-ÿĀ-ž\u0400-\u04ff\u1820-\u1877']+)",
+)
 
 
 @dataclass(slots=True)
@@ -289,13 +299,14 @@ def align_lyrics_to_audio(
     audio_analysis: AudioAnalysis,
     asr_words: Sequence[ASRWord] | None = None,
     *,
+    target_track: str = "orig",
     asr_engine_name: str = "none",
     window_pad_ms: int = 3500,
     match_threshold: float = 0.58,
 ) -> tuple[Lyrics, AlignmentStats]:
-    """将已有内嵌歌词结合 ASR 识别结果与音频响度/静音分析升级为逐字增强型歌词."""
+    """将已有歌词指定轨道（orig 或 roma）结合 ASR 与音频响度/静音分析升级为逐字增强型歌词."""
     result = copy.deepcopy(embedded_lyrics)
-    orig_lines = result.get("orig") or []
+    orig_lines = result.get(target_track) or []
     stats = AlignmentStats(asr_engine=asr_engine_name)
 
     if not orig_lines:
@@ -453,6 +464,6 @@ def align_lyrics_to_audio(
         final_line_end = words_out[-1].end if words_out else win_end
         new_orig_lines.append(LyricsLine(start=final_line_start, end=final_line_end, words=words_out))
 
-    result["orig"] = new_orig_lines
-    result.types["orig"] = LyricsType.VERBATIM
+    result[target_track] = new_orig_lines
+    result.types[target_track] = LyricsType.VERBATIM
     return result, stats

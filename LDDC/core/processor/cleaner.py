@@ -301,33 +301,34 @@ def clean_lyrics_object(
     """对 Lyrics 对象执行头尾版权与演职员清理（orig/ts/roma 同步清理，不修改原对象）."""
     clean_mode = CreditCleanMode.from_str(mode)
     result = copy.deepcopy(lyrics)
-    if clean_mode == CreditCleanMode.NONE or "orig" not in result or not result["orig"]:
+    primary_key = "orig" if result.get("orig") else ("roma" if result.get("roma") else None)
+    if clean_mode == CreditCleanMode.NONE or primary_key is None:
         return result
 
-    orig_lines = result["orig"]
-    orig_texts = ["".join(w.text for w in line.words).strip() for line in orig_lines]
-    categories = classify_lyric_texts(orig_texts, custom_patterns=custom_patterns)
+    primary_lines = result[primary_key]
+    primary_texts = ["".join(w.text for w in line.words).strip() for line in primary_lines]
+    categories = classify_lyric_texts(primary_texts, custom_patterns=custom_patterns)
 
-    kept_orig_indices = [i for i, cat in enumerate(categories) if should_keep_category(cat, clean_mode)]
-    dropped_orig_indices = {i for i, cat in enumerate(categories) if not should_keep_category(cat, clean_mode)}
+    kept_indices = [i for i, cat in enumerate(categories) if should_keep_category(cat, clean_mode)]
+    dropped_indices = {i for i, cat in enumerate(categories) if not should_keep_category(cat, clean_mode)}
 
-    if not dropped_orig_indices:
+    if not dropped_indices:
         return result
 
-    # 同步找出其他语言轨道（ts / roma / orig_lrc）中被移除原文行对应的索引
+    # 同步找出其他语言轨道（ts / roma / orig_lrc）中被移除主轨行对应的索引
     for lang in list(result.keys()):
-        if lang == "orig":
+        if lang == primary_key:
             continue
         other_lines = result[lang]
         if not other_lines:
             continue
         mapping = find_closest_match(
-            data1=orig_lines,
+            data1=primary_lines,
             data2=other_lines,
-            data3=result.get("orig_lrc") if lang != "orig_lrc" else None,
+            data3=result.get("orig_lrc") if primary_key == "orig" and lang != "orig_lrc" else None,
             source=result.source,
         )
-        dropped_other = {mapping[orig_i] for orig_i in dropped_orig_indices if orig_i in mapping}
+        dropped_other = {mapping[pri_i] for pri_i in dropped_indices if pri_i in mapping}
 
         # 同时直接清理其他轨道自身残留的版权行
         other_texts = ["".join(w.text for w in line.words).strip() for line in other_lines]
@@ -338,7 +339,7 @@ def clean_lyrics_object(
 
         result[lang] = LyricsData([line for j, line in enumerate(other_lines) if j not in dropped_other])
 
-    result["orig"] = LyricsData([orig_lines[i] for i in kept_orig_indices])
+    result[primary_key] = LyricsData([primary_lines[i] for i in kept_indices])
     return result
 
 
