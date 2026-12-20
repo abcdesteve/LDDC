@@ -38,6 +38,14 @@ _TIBETAN_RE = re.compile(r"[\u0f00-\u0fff]")
 _OTHER_SCRIPT_RE = re.compile(r"[\u0400-\u04ff\u0600-\u06ff\u0e00-\u0e7f\u0900-\u097f\u0370-\u03ff]")
 _LATIN_ASCII_RE = re.compile(r"[A-Za-z]")
 _LATIN_EXT_RE = re.compile(r"[À-ÖØ-öø-ÿĀ-ž]")
+_DOUBLE_ENHANCED_TS_RE = re.compile(r"<\d{1,3}:\d{2}(?:\.\d{1,3})?>(?=<\d{1,3}:\d{2}(?:\.\d{1,3})?>)")
+
+
+def collapse_double_enhanced_timestamps(lrc_text: str) -> str:
+    """将增强型 LRC 中相邻的双时间戳 `<结束><下字开始>` 合并为连续单时间戳 `<下字开始>`."""
+    if not lrc_text or "<" not in lrc_text:
+        return lrc_text
+    return _DOUBLE_ENHANCED_TS_RE.sub("", lrc_text)
 
 
 def detect_text_language(text: str) -> DetectedLanguage:
@@ -107,45 +115,42 @@ def _format_orig_enhanced_line(
     ms_fmt: Callable[[int], str],
     is_verbatim: bool,
 ) -> str:
-    """格式化原文行：若含逐字时间则输出标准增强型 LRC，否则输出普通带时间戳行."""
+    """格式化原文行：若含逐字时间则输出平滑连续的单时间戳增强型 LRC，避免 `<结束><开始>` 双标签卡顿."""
     prefix = f"[{ms_fmt(line_start)}]" if line_start is not None else ""
-    plain_text = "".join(w.text for w in line.words if w.text != "")
+    non_empty_words = [w for w in line.words if w.text != ""]
+    plain_text = "".join(w.text for w in non_empty_words)
 
-    has_word_ts = is_verbatim and any(w.start is not None or w.end is not None for w in line.words)
+    has_word_ts = is_verbatim and any(w.start is not None or w.end is not None for w in non_empty_words)
     if not has_word_ts:
         return f"{prefix}{plain_text}"
 
     parts: list[str] = [prefix]
-    prev_end: int | None = None
+    last_start: int | None = None
+    last_end: int | None = None
 
-    for idx, word in enumerate(line.words):
-        if word.text == "":
-            continue
+    for word in non_empty_words:
         w_start = word.start
         if w_start is None:
-            w_start = prev_end if prev_end is not None else line_start
-        if w_start is not None and line_start is not None:
-            w_start = max(w_start, line_start)
-
-        # 若当前词起始时间与上一词结束时间不同，补上起始时间标签；避免连续重复 <t><t>
-        if w_start is not None and (prev_end is None or w_start != prev_end):
+            w_start = last_end if last_end is not None else line_start
+        if w_start is not None:
+            if line_start is not None:
+                w_start = max(w_start, line_start)
+            if last_start is not None:
+                w_start = max(w_start, last_start)
             parts.append(f"<{ms_fmt(w_start)}>")
+            last_start = w_start
 
         parts.append(word.text)
+        if word.end is not None:
+            last_end = word.end
 
-        w_end = word.end
-        if w_end is None and idx + 1 < len(line.words) and line.words[idx + 1].start is not None:
-            w_end = line.words[idx + 1].start
-        if w_end is not None:
-            if w_start is not None and w_end < w_start:
-                w_end = w_start
-            parts.append(f"<{ms_fmt(w_end)}>")
-            prev_end = w_end
-        else:
-            prev_end = None
-
-    if line_end is not None and (not parts or not parts[-1].endswith(">")):
-        final_end = max(line_end, line_start) if line_start is not None else line_end
+    # 仅在整行末尾追加一次结束时间戳，中间字与字之间直接以下一字开始时间戳平滑衔接
+    final_end = last_end if last_end is not None else line_end
+    if final_end is not None:
+        if last_start is not None:
+            final_end = max(final_end, last_start)
+        elif line_start is not None:
+            final_end = max(final_end, line_start)
         parts.append(f"<{ms_fmt(final_end)}>")
 
     return "".join(parts)

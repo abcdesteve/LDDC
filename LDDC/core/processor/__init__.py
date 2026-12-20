@@ -17,6 +17,7 @@ from LDDC.core.processor.cleaner import (
 from LDDC.core.processor.converter_zh import ZhConvertMode, convert_zh_lyrics, convert_zh_text
 from LDDC.core.processor.enhanced_lrc import (
     DetectedLanguage,
+    collapse_double_enhanced_timestamps,
     detect_lyrics_language,
     detect_text_language,
     format_enhanced_lrc,
@@ -83,6 +84,7 @@ __all__ = [
     "classify_lyric_texts",
     "clean_lrc_text",
     "clean_lyrics_object",
+    "collapse_double_enhanced_timestamps",
     "convert_zh_lyrics",
     "convert_zh_text",
     "detect_lyrics_language",

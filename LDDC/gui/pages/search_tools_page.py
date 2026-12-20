@@ -43,6 +43,7 @@ from LDDC.core.processor import (
     ZhConvertMode,
     classify_lyric_texts,
     clean_lrc_text,
+    collapse_double_enhanced_timestamps,
     convert_zh_text,
     process_and_format_lyrics,
     strip_lrc_timestamps,
@@ -393,6 +394,7 @@ class SearchToolsPage(QWidget):
         custom_pats = tuple(cfg["custom_credit_patterns"] or ())
 
         cleaned = clean_lrc_text(raw, mode=clean_mode, custom_patterns=custom_pats)
+        cleaned = collapse_double_enhanced_timestamps(cleaned)
         converted = convert_zh_text(cleaned, mode=zh_mode)
         self.cleanedLrcEdit.setPlainText(converted)
 

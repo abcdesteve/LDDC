@@ -20,6 +20,7 @@ from LDDC.core.processor import (
     classify_lyric_texts,
     clean_lrc_text,
     clean_lyrics_object,
+    collapse_double_enhanced_timestamps,
     convert_zh_lyrics,
     convert_zh_text,
     detect_text_language,
@@ -202,6 +203,44 @@ class TestEnhancedLRCAndZhConvert:
         converted = convert_zh_lyrics(lyr, ZhConvertMode.TO_SIMPLIFIED)
         assert converted["ts"][0].words[0].text == "梦灯笼之夜"
         assert converted["roma"][0].words[0].text == "yume tourou no yoru"
+
+    def test_single_timestamp_no_double_gap_tags(self) -> None:
+        # 构造存在明显字间空隙（end < next_start）的逐字歌词，验证导出为平滑单时间戳
+        lyr = Lyrics(SongInfo(Source.KG, title="北方的狼"))
+        lyr["orig"] = LyricsData(
+            [
+                LyricsLine(
+                    195840,
+                    200040,
+                    [
+                        LyricsWord(195840, 196040, "走"),
+                        LyricsWord(196320, 196520, "在"),
+                        LyricsWord(197640, 197840, "无"),
+                        LyricsWord(198120, 198320, "垠"),
+                        LyricsWord(198720, 198960, "的"),
+                        LyricsWord(199040, 199240, "旷"),
+                        LyricsWord(199440, 199680, "野"),
+                        LyricsWord(199760, 200040, "中"),
+                    ],
+                ),
+            ],
+        )
+        lyr.types["orig"] = LyricsType.VERBATIM
+        out, _ = format_enhanced_lrc(lyr)
+        assert "><" not in out
+        assert out == "[03:15.84]<03:15.84>走<03:16.32>在<03:17.64>无<03:18.12>垠<03:18.72>的<03:19.04>旷<03:19.44>野<03:19.76>中<03:20.04>"
+
+        # 离线整理工具同样折叠已有双时间戳 LRC
+        raw_double = (
+            "[03:08.42]<03:08.42>我<03:08.62><03:08.66>是<03:08.86><03:08.98>一<03:09.18>"
+            "<03:09.58>匹<03:09.78><03:10.26>来<03:10.50><03:10.54>自<03:10.78><03:10.82>北"
+            "<03:11.02><03:11.46>方<03:11.66><03:12.06>的<03:12.34><03:12.58>狼<03:12.86>"
+        )
+        collapsed = collapse_double_enhanced_timestamps(raw_double)
+        assert collapsed == (
+            "[03:08.42]<03:08.42>我<03:08.66>是<03:08.98>一<03:09.58>匹<03:10.26>来"
+            "<03:10.54>自<03:10.82>北<03:11.46>方<03:12.06>的<03:12.58>狼<03:12.86>"
+        )
 
 
 class TestAudioIOAndFoobarDrop:
