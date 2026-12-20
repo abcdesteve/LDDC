@@ -272,20 +272,29 @@ def process_audio_song(
 
     saved_lrc_path: Path | None = None
     embedded_written = False
+    save_error = ""
     if auto_save and song_info.path:
         if status_cb:
             status_cb("写入歌词中")
-        saved_lrc_path, embedded_written = save_processed_lyrics(
-            song_info,
-            lrc_text,
-            processed_lyrics,
-            output_mode=config.output_mode,
-            preserve_mtime=config.preserve_mtime,
-        )
+        try:
+            saved_lrc_path, embedded_written = save_processed_lyrics(
+                song_info,
+                lrc_text,
+                processed_lyrics,
+                output_mode=config.output_mode,
+                preserve_mtime=config.preserve_mtime,
+            )
+        except Exception as e:
+            logger.exception("写入歌词失败: %s", song_info.path)
+            err_str = str(e)
+            if isinstance(e, PermissionError) or "Permission denied" in err_str or "Errno 13" in err_str:
+                save_error = "音频文件被占用或只读，请先在播放器停止播放后再点击保存"
+            else:
+                save_error = f"写入失败: {err_str}"
 
     return SongProcessResult(
         song_info=song_info,
-        success=True,
+        success=not bool(save_error),
         origin=origin,
         lrc_text=lrc_text,
         raw_lyrics=chosen_lyrics,
@@ -296,5 +305,5 @@ def process_audio_song(
         alignment_stats=align_stats,
         saved_lrc_path=saved_lrc_path,
         embedded_written=embedded_written,
-        message="已完成",
+        message=save_error or "已完成",
     )

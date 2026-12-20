@@ -109,6 +109,8 @@ logger = Logger()
 
 
 def qt_message_handler(mode: QtMsgType, context: QMessageLogContext, message: str) -> None:
+    if mode == QtMsgType.QtWarningMsg and "Registering dynamic slot" in message:
+        return
     match mode:
         case QtMsgType.QtDebugMsg:
             logger.debug(message, extra={"qt": context})

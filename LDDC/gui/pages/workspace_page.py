@@ -665,8 +665,11 @@ class WorkspacePage(QWidget):
         if res and res.lrc_text:
             self.lyricsEditor.setPlainText(res.lrc_text)
             self.btnSaveCurrent.setEnabled(True)
-            lang_txt = _LANG_LABELS.get(res.detected_language, "") if res.detected_language else ""
-            self.langLabel.setText(f"语种：{lang_txt}" if lang_txt else "")
+            if not res.success and res.message:
+                self.langLabel.setText(res.message)
+            else:
+                lang_txt = _LANG_LABELS.get(res.detected_language, "") if res.detected_language else ""
+                self.langLabel.setText(f"语种：{lang_txt}" if lang_txt else "")
             line_cnt = len([ln for ln in res.lrc_text.splitlines() if ln.strip()])
             self.lineCountLabel.setText(f"共 {line_cnt} 行")
         elif entry.embedded_text:

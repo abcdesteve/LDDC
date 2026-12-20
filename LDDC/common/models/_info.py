@@ -7,7 +7,7 @@ from dataclasses import asdict, dataclass
 from itertools import zip_longest
 from pathlib import Path
 from types import MappingProxyType
-from typing import Self, TypeVar
+from typing import TypeVar
 
 from ._enums import Language, SearchType, SongListType, Source, get_enum
 
@@ -17,7 +17,7 @@ __all__ = ["InfoBase", "LyricInfo", "SearchInfo", "SongInfo", "SongListInfo"]
 class Artist(tuple[str]):
     __slots__ = ()
 
-    def __new__(cls, artist: str | Iterable[str]) -> Self:
+    def __new__(cls, artist: str | Iterable[str]) -> "Artist":
         unique_ordered = OrderedDict.fromkeys([artist] if isinstance(artist, str) else artist)
         return super().__new__(cls, unique_ordered)
 
