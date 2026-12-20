@@ -42,15 +42,33 @@ class Config(dict):
             "default_save_path": str(default_save_lyrics_dir),
             "ID3_version": "v2.3",
 
-            "multi_search_sources": ["QM", "KG", "NE"],
+            "multi_search_sources": ["QM", "KG", "NE", "LRCLIB"],
 
-            "langs_order": ["roma", "orig", "ts"],
+            "langs_order": ["orig", "ts", "roma"],
             "skip_inst_lyrics": True,
             "auto_select": True,
             "add_end_timestamp_line": False,
-            "lrc_ms_digit_count": 3,
+            "lrc_ms_digit_count": 2,
             "last_ref_line_time_sty": 0,  # 0: 与当前原文起始时间相同 1: 与下一行原文起始时间接近
             "lrc_tag_info_src": 0,  # 0: 从歌词源获取 1: 从歌曲文件获取
+
+            # 新版输出与歌词整理配置
+            "output_mode": "embed_only",  # lrc_only / embed_only / both
+            "preserve_mtime": True,
+            "credit_clean_mode": "keep_core",  # none / keep_core / lyrics_only
+            "custom_credit_patterns": [],
+            "zh_convert_mode": "none",  # none / to_simplified / to_traditional
+            "auto_translate_missing": False,
+            "lrc_include_id_tags": False,
+
+            # 智能对齐与语音识别配置
+            "smart_align_enabled": True,
+            "smart_verify_threshold": 0.55,
+            "asr_engine": "bcut",  # bcut / jianying / whisper
+            "asr_fallback_enabled": True,
+            "whisper_model_size": "small",  # tiny / base / small / medium / large-v3
+            "whisper_device": "auto",  # auto / cpu / cuda
+            "whisper_compute_type": "int8",
 
             "translate_source": "BING",
             "translate_target_lang": "SIMPLIFIED_CHINESE",
@@ -61,7 +79,7 @@ class Config(dict):
             "desktop_lyrics_played_colors": [(0, 255, 255), (0, 128, 255)],
             "desktop_lyrics_unplayed_colors": [(255, 0, 0), (255, 128, 128)],
             "desktop_lyrics_default_langs": ["orig", "ts"],
-            "desktop_lyrics_langs_order": ["roma", "orig", "ts"],
+            "desktop_lyrics_langs_order": ["orig", "ts", "roma"],
             "desktop_lyrics_sources": ["QM", "KG", "NE"],
             "desktop_lyrics_font_family": "",
             "desktop_lyrics_refresh_rate": -1,  # -1为自动
@@ -70,8 +88,9 @@ class Config(dict):
 
             "language": "auto",
             "color_scheme": "auto",
+            "theme_color": "#0078D4",
             "log_level": "INFO",
-            "auto_check_update": True,
+            "auto_check_update": False,
         }
 
         self.reset()

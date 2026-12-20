@@ -1,10 +1,12 @@
 # SPDX-FileCopyrightText: Copyright (C) 2024-2025 沉默の金 <cmzj@cmzj.org>
 # SPDX-License-Identifier: GPL-3.0-only
+import os
 import re
 import struct
 from collections.abc import Callable
 from pathlib import Path
 from typing import Literal, overload
+from urllib.parse import unquote
 
 from mutagen import File, FileType, MutagenError  # type: ignore[reportPrivateImportUsage] mutagen中的File被误定义为私有 quodlibet/mutagen#647
 from mutagen.apev2 import APEv2
@@ -17,7 +19,7 @@ from PySide6.QtCore import QMimeData
 from LDDC.common.data.config import cfg
 from LDDC.common.exceptions import DropError, FileTypeError, GetSongInfoError
 from LDDC.common.logger import logger
-from LDDC.common.models import Artist, Lyrics, SongInfo, Source
+from LDDC.common.models import Artist, Lyrics, LyricsType, SongInfo, Source
 from LDDC.core.parser.cue import parse_cue
 
 AUDIO_FORMATS = [
@@ -278,8 +280,36 @@ def read_lyrics(file_path: Path | str) -> str:
         msg = f"读取歌词失败: {e.__class__.__name__}: {e!s}"
         raise GetSongInfoError(msg) from e
 
-def write_lyrics(file_path: Path | str, lyrics_text: str, lyrics: Lyrics | None = None) -> None:
-    audio = File(file_path)
+def inspect_embedded_lyrics(file_path: Path | str) -> tuple[str | None, LyricsType | None]:
+    """读取音频文件内嵌歌词并判断其类型（纯文本 / 逐行 / 逐字增强）."""
+    if not has_lyrics(file_path):
+        return None, None
+    try:
+        text = read_lyrics(file_path)
+    except GetSongInfoError:
+        return None, None
+
+    if not text or not text.strip():
+        return None, None
+
+    # 判断是否为增强型/逐字 LRC
+    if re.search(r"<\d{1,3}:\d{2}\.\d{2,3}>", text) or re.search(r"\[\d{1,3}:\d{2}\.\d{2,3}\][^\r\n\[\]]+\[\d{1,3}:\d{2}\.\d{2,3}\]", text):
+        return text, LyricsType.VERBATIM
+    if re.search(r"^\s*\[\d{1,3}:\d{2}\.\d{2,3}\]", text, flags=re.MULTILINE):
+        return text, LyricsType.LINEBYLINE
+    return text, LyricsType.PlainText
+
+
+def write_lyrics(
+    file_path: Path | str,
+    lyrics_text: str,
+    lyrics: Lyrics | None = None,
+    preserve_mtime: bool = True,
+) -> None:
+    target_path = Path(file_path)
+    orig_stat = os.stat(target_path) if preserve_mtime and target_path.exists() else None
+
+    audio = File(target_path)
 
     if isinstance(audio, FileType):
         if audio.tags is None:
@@ -287,10 +317,12 @@ def write_lyrics(file_path: Path | str, lyrics_text: str, lyrics: Lyrics | None 
 
         # 判断标签类型并写入歌词
         if isinstance(audio.tags, ID3):
-            # MP3 文件使用 ID3 标签
+            # MP3 / WAV 文件使用 ID3 标签，先清理旧歌词帧避免重复堆积
+            audio.tags.delall("USLT")
+            audio.tags.delall("SYLT")
 
             # https://id3.org/id3v2.3.0#Unsychronised_lyrics.2Ftext_transcription
-            audio.tags.add(USLT(text=lyrics_text))
+            audio.tags.add(USLT(encoding=3, lang="und", desc="", text=lyrics_text))
             if lyrics and (orig := lyrics.get_fslyrics().get("orig")):
                 # https://id3.org/id3v2.3.0#Synchronised_lyrics.2Ftext
                 sylt: list[tuple[str, int]] = []
@@ -300,7 +332,7 @@ def write_lyrics(file_path: Path | str, lyrics_text: str, lyrics: Lyrics | None 
                             word = f"\n{word}"  # noqa: PLW2901
                         sylt.append((word, start))
 
-                audio.tags.add(SYLT(format=2, type=1, text=sylt))
+                audio.tags.add(SYLT(encoding=3, lang="und", format=2, type=1, desc="", text=sylt))
         elif isinstance(audio.tags, VCommentDict | APEv2):
             # FLAC, OGG, Opus 等使用 VorbisComment, APE 文件使用 APEv2 标签
             audio["LYRICS"] = lyrics_text
@@ -321,6 +353,10 @@ def write_lyrics(file_path: Path | str, lyrics_text: str, lyrics: Lyrics | None 
             audio.save(v2_version=3 if cfg["ID3_version"] == "v2.3" else 4)
         else:
             audio.save()
+
+        if orig_stat is not None:
+            os.utime(target_path, ns=(orig_stat.st_atime_ns, orig_stat.st_mtime_ns))
+
         logger.info("写入歌词到%s成功", file_path)
     else:
         msg = f"{file_path} 不支持的文件格式 {type(audio)}"
@@ -391,26 +427,33 @@ def parse_drop_infos(
                 indexs.append(path.split(":")[-1])
                 paths.append(Path(":".join(path.split(":")[:-1])))
     elif 'application/x-qt-windows-mime;value="foobar2000_playable_location_format"' in mime.formats():
-        # foobar2000
+        # foobar2000 专有二进制拖拽格式: [uint32 subsong_index][uint32 utf8_path_len][utf8_path]...
         i = 0
         paths_data = bytes(mime.data('application/x-qt-windows-mime;value="foobar2000_playable_location_format"').data())
         paths = []
-        while i < len(paths_data) - 4:
-            # 提取前4个字节的整数,不知道表示什么,跳过
-            # index = struct.unpack_from('<I', paths_data, i)[0]
+        subsongs: list[int] = []
+        while i + 8 <= len(paths_data):
+            subsong_index = struct.unpack_from("<I", paths_data, i)[0]
             i += 4
-            # 提取下一个4字节,表示后续路径的长度
             length = struct.unpack_from("<I", paths_data, i)[0]
             i += 4
-            # 提取指定长度的文件路径,解码为UTF-8
-            path = paths_data[i : i + length].decode("UTF-8")
+            if i + length > len(paths_data):
+                break
+            raw_path = paths_data[i : i + length].decode("UTF-8", errors="replace")
             i += length
-            path = path.removeprefix("file://")
-            paths.append(Path(path))
+            clean_path = unquote(raw_path)
+            if clean_path.startswith("file:///") and len(clean_path) > 9 and clean_path[9] == ":":
+                clean_path = clean_path[8:]
+            elif clean_path.startswith("file://"):
+                clean_path = clean_path.removeprefix("file://")
+            paths.append(Path(clean_path))
+            subsongs.append(subsong_index)
 
-        for song in mime.text().splitlines():
+        for idx, song in enumerate(mime.text().splitlines()):
             if (matched := re.fullmatch(r"(?:(?P<artist>.*?) - )?\[(?P<album>.*?) (?:CD\d+/\d+ )?#(?P<track>\d+)\] (?P<title>.*)", song)) is not None:
                 tracks.append(matched.group("track"))
+            elif idx < len(subsongs) and subsongs[idx] > 0:
+                tracks.append(str(subsongs[idx]))
             else:
                 tracks.append(None)
 

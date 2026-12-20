@@ -1,2 +1,25 @@
-# SPDX-FileCopyrightText: Copyright (C) 2024-2025 沉默の金 <cmzj@cmzj.org>
-# SPDX-License-Identifier: GPL-3.0-only
+"""自定义 Fluent 组件包."""
+
+from LDDC.gui.components.fluent_widgets import (
+    CustomRegexDialog,
+    DropZoneCard,
+    EmptyDropPlaceholder,
+    FluentComboSettingCard,
+    FluentDoubleSpinSettingCard,
+    FluentLineEditSettingCard,
+    FluentSwitchSettingCard,
+    bind_theme_bg,
+    make_transparent_scroll_style,
+)
+
+__all__ = [
+    "CustomRegexDialog",
+    "DropZoneCard",
+    "EmptyDropPlaceholder",
+    "FluentComboSettingCard",
+    "FluentDoubleSpinSettingCard",
+    "FluentLineEditSettingCard",
+    "FluentSwitchSettingCard",
+    "bind_theme_bg",
+    "make_transparent_scroll_style",
+]
