@@ -17,7 +17,7 @@ from LDDC.core.processor import (
     process_and_format_lyrics,
 )
 from LDDC.core.smart.aligner import AlignmentStats
-from LDDC.core.smart.asr_engines import ASREngineError, ASREngineType, ASRWord, transcribe_audio_with_fallback
+from LDDC.core.smart.asr_engines import DEFAULT_WHISPER_HF_MIRROR, ASREngineError, ASREngineType, ASRWord, transcribe_audio_with_fallback
 from LDDC.core.smart.audio_analyzer import AudioAnalysis, analyze_audio_loudness
 from LDDC.core.smart.lyrics_merger import MergeReport, merge_lyrics_union
 from LDDC.core.smart.lyrics_verifier import CandidateMatch, fetch_and_verify_candidates, parse_embedded_lyrics
@@ -70,6 +70,8 @@ class PipelineConfig:
     whisper_device: str = "auto"
     whisper_compute_type: str = "int8"
     force_smart_align: bool = False
+    whisper_hf_mirror: str = DEFAULT_WHISPER_HF_MIRROR
+    whisper_model_dir: str = ""
 
 
 @dataclass(slots=True)
@@ -150,6 +152,8 @@ def _run_audio_asr_analysis(
             whisper_model_size=config.whisper_model_size,
             whisper_device=config.whisper_device,
             whisper_compute_type=config.whisper_compute_type,
+            whisper_hf_mirror=config.whisper_hf_mirror,
+            whisper_model_dir=config.whisper_model_dir,
         )
         asr_words = asr_res.words
         engine_used = asr_res.engine

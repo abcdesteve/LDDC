@@ -35,6 +35,7 @@ from LDDC.core.smart import (
     parse_embedded_lyrics,
     verify_lyrics_match,
 )
+from LDDC.core.smart.lyrics_verifier import _check_timing_alignment
 
 # 5 种目标轨道组合
 TRACK_COMBOS: list[tuple[str, tuple[str, ...]]] = [
@@ -247,6 +248,98 @@ class TestRomanizationVsEnglishClassifier:
 
 
 class TestStrictMultiVersionAndNoTranslationLeak:
+    @pytest.mark.parametrize("swap_tracks", [False, True])
+    def test_plain_and_verbatim_match_last_start_despite_held_note(self, swap_tracks: bool) -> None:
+        info = SongInfo(Source.Local, duration=284000)
+        plain = parse_embedded_lyrics("[00:00.00]走过长长的街\n[04:28.03]都有你打马走过", info)
+        verbatim = parse_embedded_lyrics(
+            "[00:00.00]<00:00.00>走过<00:01.00>长长的街<00:02.00>\n"
+            "[04:28.03]<04:28.03>都<04:28.94>有<04:29.23>你<04:30.37>打<04:30.83>马"
+            "<04:31.48>走<04:37.13>过<04:43.97>",
+            info,
+        )
+        assert plain.types["orig"] == LyricsType.LINEBYLINE
+        assert verbatim.types["orig"] == LyricsType.VERBATIM
+        assert plain["orig"][-1].start == verbatim["orig"][-1].start == 268030
+        assert plain["orig"][-1].end is None
+        assert verbatim["orig"][-1].words[-1].end == 283970
+
+        result = verify_lyrics_match(verbatim, plain) if swap_tracks else verify_lyrics_match(plain, verbatim)
+        assert result.is_match
+        assert result.range_score == 1.0
+        assert result.first_ts_diff_ms == result.median_line_diff_ms == result.p90_line_diff_ms == result.end_ts_diff_ms == 0
+
+    @pytest.mark.parametrize(
+        ("difference", "reason", "metric", "expected"),
+        [
+            ("intro", "前奏", "first_ts_diff_ms", 3501),
+            ("interlude", "P90", "p90_line_diff_ms", 4501),
+            ("last_start", "尾句", "end_ts_diff_ms", 5001),
+            ("duration", "时长", "duration_diff_ms", 5001),
+            ("extra_chorus_block", "循环", "line_count_ratio", 0.7692),
+        ],
+    )
+    def test_rejects_smallest_excess_drift_and_extra_chorus_block(
+        self, difference: str, reason: str, metric: str, expected: int | float,
+    ) -> None:
+        plain = Lyrics(SongInfo(Source.Local, duration=110000))
+        candidate = Lyrics(SongInfo(Source.QM, duration=115001 if difference == "duration" else 110000))
+        plain["orig"] = LyricsData([
+            LyricsLine(i * 4000, None, [LyricsWord(i * 4000, None, f"长街回声{i}归来")])
+            for i in range(20)
+        ])
+        candidate["orig"] = LyricsData([])
+        for i, line in enumerate(plain["orig"]):
+            shift = 0
+            if difference == "intro":
+                shift = 3501
+            elif difference == "interlude" and i >= 10:
+                shift = 4501
+            elif difference == "last_start" and i == 19:
+                shift = 5001
+            elif difference == "extra_chorus_block" and i >= 11:
+                shift = 24000
+            start = i * 4000 + shift
+            end = start + 1000
+            candidate["orig"].append(LyricsLine(start, end, [LyricsWord(start, end, line.words[0].text)]))
+        if difference == "extra_chorus_block":
+            for index, line in enumerate(plain["orig"][5:11], start=11):
+                start = index * 4000
+                end = start + 1000
+                candidate["orig"].insert(index, LyricsLine(start, end, [LyricsWord(start, end, line.words[0].text)]))
+
+        result = verify_lyrics_match(plain, candidate)
+        assert not result.is_match
+        assert reason in result.reason
+        assert getattr(result, metric) == expected
+
+    def test_tolerates_one_extra_verbatim_line_with_aligned_timestamps(self) -> None:
+        plain_lines = [f"[00:{i * 2:02d}.00]长街回声{i}归来" for i in range(20)]
+        verbatim_lines = [
+            f"[00:{i * 2:02d}.00]<00:{i * 2:02d}.00>长街<00:{i * 2:02d}.50>回声{i}归来<00:{i * 2 + 1:02d}.00>"
+            for i in range(20)
+        ]
+        verbatim_lines.insert(5, "[00:09.10]<00:09.10>啦<00:09.40>啦<00:09.80>")
+        plain = parse_embedded_lyrics("\n".join(plain_lines), SongInfo(Source.Local, duration=41000))
+        verbatim = parse_embedded_lyrics("\n".join(verbatim_lines), SongInfo(Source.QM, duration=41000))
+
+        assert plain.types["orig"] == LyricsType.LINEBYLINE
+        assert verbatim.types["orig"] == LyricsType.VERBATIM
+        assert len(plain["orig"]) == 20
+        assert len(verbatim["orig"]) == 21
+        result = verify_lyrics_match(plain, verbatim)
+        assert result.is_match
+        assert result.line_count_ratio == 0.9524
+        assert result.p90_line_diff_ms == result.end_ts_diff_ms == 0
+
+    def test_p90_includes_tail_start_drift_when_no_lines_pair(self) -> None:
+        plain = [LyricsLine(start, None, [LyricsWord(start, None, "歌词")]) for start in (0, 10000)]
+        candidate = [LyricsLine(start, None, [LyricsWord(start, None, "歌词")]) for start in (0, 8000, 14800)]
+        _, first_diff, median_diff, p90_diff, tail_diff, reason = _check_timing_alignment(plain, candidate, [])
+        assert first_diff == median_diff == 0
+        assert p90_diff == tail_diff == 4800
+        assert "P90" in reason
+
     def test_translation_differences_do_not_affect_match_score(self) -> None:
         emb = _build_crawled_lyrics(("orig", "ts"), verbatim_orig=False)
         cand = _build_crawled_lyrics(("orig", "ts"), verbatim_orig=True)

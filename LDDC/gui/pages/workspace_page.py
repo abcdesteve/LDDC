@@ -397,6 +397,8 @@ class WorkspacePage(QWidget):
             whisper_model_size=str(cfg["whisper_model_size"]),
             whisper_device=str(cfg["whisper_device"]),
             whisper_compute_type=str(cfg["whisper_compute_type"]),
+            whisper_hf_mirror=str(cfg["whisper_hf_mirror"]),
+            whisper_model_dir=str(cfg["whisper_model_dir"]),
             force_smart_align=force_smart,
         )
 

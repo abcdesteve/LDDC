@@ -276,6 +276,25 @@ class SettingsPage(SmoothScrollArea):
         )
         self.whisperDeviceCard.currentValueChanged.connect(lambda v: self._set_cfg("whisper_device", v))
 
+        self.whisperMirrorCard = FluentLineEditSettingCard(
+            FluentIcon.LINK,
+            "HuggingFace 镜像地址",
+            "下载模型时使用的地址，留空则使用默认站点",
+            str(cfg["whisper_hf_mirror"]),
+            placeholder="https://hf-mirror.com",
+            parent=smart_group,
+        )
+        self.whisperMirrorCard.textCommitted.connect(lambda v: self._set_cfg("whisper_hf_mirror", v))
+
+        self.whisperModelDirCard = FluentLineEditSettingCard(
+            FluentIcon.FOLDER,
+            "本地模型目录",
+            "填写模型文件所在目录或现有模型缓存目录",
+            str(cfg["whisper_model_dir"]),
+            parent=smart_group,
+        )
+        self.whisperModelDirCard.textCommitted.connect(lambda v: self._set_cfg("whisper_model_dir", v))
+
         self.verifyThresholdCard = FluentDoubleSpinSettingCard(
             FluentIcon.CHECKBOX,
             "歌词版本匹配阈值",
@@ -294,6 +313,8 @@ class SettingsPage(SmoothScrollArea):
         smart_group.addSettingCard(self.asrFallbackCard)
         smart_group.addSettingCard(self.whisperModelCard)
         smart_group.addSettingCard(self.whisperDeviceCard)
+        smart_group.addSettingCard(self.whisperMirrorCard)
+        smart_group.addSettingCard(self.whisperModelDirCard)
         smart_group.addSettingCard(self.verifyThresholdCard)
         layout.addWidget(smart_group)
 

@@ -107,7 +107,7 @@ class Source(Enum):
             case Source.MULTI:
                 return (SearchType.SONG, SearchType.ALBUM, SearchType.SONGLIST)
             case Source.QM:
-                return (SearchType.SONG, SearchType.ALBUM, SearchType.SONGLIST)
+                return (SearchType.SONG, SearchType.ALBUM)
             case Source.KG:
                 return (SearchType.SONG, SearchType.ALBUM, SearchType.SONGLIST)
             case Source.NE:

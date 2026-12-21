@@ -49,17 +49,6 @@ def test_qmapi() -> None:
     lyrics = qmapi.get_lyrics(song)
     assert lyrics
 
-    songlists = qmapi.search("Kud Wafter", SearchType.SONGLIST)
-    assert len(songlists) > 0
-    songlist = songlists[0]
-    assert songlist.title
-    songs = qmapi.get_songlist(songlist)
-    assert len(songs) > 0
-    song = songs[0]
-    assert song.title
-    lyrics = qmapi.get_lyrics(song)
-    assert lyrics is not None
-
     albums = qmapi.search("Kud Wafter Original SoundTrack", SearchType.ALBUM)
     assert len(albums) > 0
     album = albums[0]

@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -21,11 +22,14 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
+from threading import Lock
 from typing import Any
 
 import httpx
 
 from LDDC.common.logger import logger
+
+DEFAULT_WHISPER_HF_MIRROR = "https://hf-mirror.com"
 
 
 class ASREngineType(Enum):
@@ -132,14 +136,19 @@ class BcutASREngine(BaseASREngine):
 
     name = "bcut"
     API_BASE = "https://member.bilibili.com/x/bcut/rubick-interface"
+    MODEL_ID = "8"
+    MAX_PRECONDITION_RETRIES = 3
     HEADERS = {
-        "User-Agent": "Bilibili/1.0.0 (https://www.bilibili.com)",
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        "Referer": "https://member.bilibili.com/",
+        "Origin": "https://member.bilibili.com",
+        "Accept": "application/json, text/plain, */*",
         "Content-Type": "application/json",
     }
 
-    def __init__(self, timeout: float = 30.0, poll_interval: float = 1.5, max_polls: int = 120) -> None:
+    def __init__(self, timeout: float = 30.0, poll_interval: float = 2.0, max_polls: int = 120) -> None:
         self.timeout = timeout
-        self.poll_interval = poll_interval
+        self.poll_interval = max(2.0, poll_interval)
         self.max_polls = max_polls
 
     def transcribe(self, audio_path: Path, language_hint: str | None = None) -> ASRResult:
@@ -158,7 +167,7 @@ class BcutASREngine(BaseASREngine):
                     "name": f"audio.{fmt}",
                     "size": len(audio_bytes),
                     "ResourceFileType": fmt,
-                    "model_id": "7",
+                    "model_id": self.MODEL_ID,
                 },
             )
             if req_resp.status_code != 200:
@@ -196,7 +205,7 @@ class BcutASREngine(BaseASREngine):
                     "ResourceId": resource_id,
                     "Etags": ",".join(etags),
                     "UploadId": upload_id,
-                    "model_id": "7",
+                    "model_id": self.MODEL_ID,
                 },
             )
             if comp_resp.status_code != 200 or comp_resp.json().get("code") != 0:
@@ -208,7 +217,7 @@ class BcutASREngine(BaseASREngine):
             task_resp = client.post(
                 f"{self.API_BASE}/task",
                 headers=self.HEADERS,
-                json={"resource": download_url, "model_id": "7"},
+                json={"resource": download_url, "model_id": self.MODEL_ID},
             )
             if task_resp.status_code != 200 or task_resp.json().get("code") != 0:
                 msg = f"必剪创建识别任务失败: {task_resp.text[:200]}"
@@ -217,12 +226,19 @@ class BcutASREngine(BaseASREngine):
 
             # 5. 轮询识别结果
             result_data: dict[str, Any] | None = None
-            for _ in range(self.max_polls):
+            poll_delay = self.poll_interval
+            precondition_retries = 0
+            for attempt in range(self.max_polls):
+                time.sleep(poll_delay)
                 poll_resp = client.get(
                     f"{self.API_BASE}/task/result",
                     headers=self.HEADERS,
-                    params={"model_id": "7", "task_id": task_id},
+                    params={"model_id": self.MODEL_ID, "task_id": task_id},
                 )
+                if poll_resp.status_code == 412 and attempt + 1 < self.max_polls and precondition_retries < self.MAX_PRECONDITION_RETRIES:
+                    precondition_retries += 1
+                    poll_delay = min(poll_delay * 2, max(30.0, self.poll_interval))
+                    continue
                 if poll_resp.status_code != 200:
                     msg = f"必剪查询任务失败 (HTTP {poll_resp.status_code})"
                     raise ASREngineError(msg)
@@ -239,7 +255,8 @@ class BcutASREngine(BaseASREngine):
                 if state == 3:
                     msg = f"必剪云端识别失败: {poll_json['data'].get('remark', '未知原因')}"
                     raise ASREngineError(msg)
-                time.sleep(self.poll_interval)
+                poll_delay = self.poll_interval
+                precondition_retries = 0
 
             if not result_data:
                 msg = "必剪云端识别超时"
@@ -278,7 +295,7 @@ class JianyingASREngine(BaseASREngine):
 
     name = "jianying"
     API_HOST = "https://lv-pc-api-sinfonlinec.ulikecam.com"
-    APP_VR = "5.8.0"
+    APP_VR = "8.4.0"
     SIGN_VER = "1"
     PF = "4"
 
@@ -304,6 +321,29 @@ class JianyingASREngine(BaseASREngine):
         }
 
     @staticmethod
+    def _response_data(response: httpx.Response, action: str) -> dict[str, Any]:
+        if response.status_code != 200:
+            msg = f"剪映{action}失败 (HTTP {response.status_code})"
+            raise ASREngineError(msg)
+        try:
+            payload = response.json()
+        except ValueError as exc:
+            msg = f"剪映{action}返回了无效的 JSON"
+            raise ASREngineError(msg) from exc
+        if not isinstance(payload, dict):
+            msg = f"剪映{action}返回了无效的响应结构"
+            raise ASREngineError(msg)
+        ret = payload.get("ret")
+        if ret not in (None, "0", 0):
+            msg = f"剪映{action}失败 (ret={ret}): {payload.get('errmsg') or '未知原因'}"
+            raise ASREngineError(msg)
+        data = payload.get("data") or {}
+        if not isinstance(data, dict):
+            msg = f"剪映{action}返回了无效的数据结构"
+            raise ASREngineError(msg)
+        return data
+
+    @staticmethod
     def _aws_v4_headers(
         method: str,
         host: str,
@@ -314,13 +354,20 @@ class JianyingASREngine(BaseASREngine):
         session_token: str,
         region: str = "cn-north-1",
         service: str = "vod",
+        *,
+        payload: bytes = b"",
     ) -> dict[str, str]:
         now = time.gmtime()
         amz_date = time.strftime("%Y%m%dT%H%M%SZ", now)
         date_stamp = time.strftime("%Y%m%d", now)
-        canonical_headers = f"host:{host}\nx-amz-date:{amz_date}\nx-amz-security-token:{session_token}\n"
-        signed_headers = "host;x-amz-date;x-amz-security-token"
-        payload_hash = hashlib.sha256(b"").hexdigest()
+        payload_hash = hashlib.sha256(payload).hexdigest()
+        canonical_headers = (
+            f"host:{host}\n"
+            f"x-amz-content-sha256:{payload_hash}\n"
+            f"x-amz-date:{amz_date}\n"
+            f"x-amz-security-token:{session_token}\n"
+        )
+        signed_headers = "host;x-amz-content-sha256;x-amz-date;x-amz-security-token"
         canonical_req = f"{method}\n{path}\n{query}\n{canonical_headers}\n{signed_headers}\n{payload_hash}"
         credential_scope = f"{date_stamp}/{region}/{service}/aws4_request"
         string_to_sign = (
@@ -338,6 +385,7 @@ class JianyingASREngine(BaseASREngine):
         signature = hmac.new(k_signing, string_to_sign.encode("utf-8"), hashlib.sha256).hexdigest()
 
         return {
+            "x-amz-content-sha256": payload_hash,
             "x-amz-date": amz_date,
             "x-amz-security-token": session_token,
             "Authorization": (
@@ -359,12 +407,9 @@ class JianyingASREngine(BaseASREngine):
                 headers=self._build_headers(sign_path),
                 json={"biz": "pc-recognition"},
             )
-            if sign_resp.status_code != 200:
-                msg = f"剪映获取上传凭证失败 (HTTP {sign_resp.status_code})"
-                raise ASREngineError(msg)
-            sign_data = sign_resp.json().get("data")
+            sign_data = self._response_data(sign_resp, "获取上传凭证")
             if not sign_data:
-                msg = f"剪映上传凭证返回异常: {sign_resp.text[:200]}"
+                msg = "剪映未返回上传凭证"
                 raise ASREngineError(msg)
 
             access_key = sign_data["access_key_id"]
@@ -409,12 +454,19 @@ class JianyingASREngine(BaseASREngine):
 
             # 4. 确认上传
             commit_query = "Action=CommitUploadInner&SpaceName=lv-mac-recognition&Version=2020-11-19"
-            commit_headers = self._aws_v4_headers("POST", vod_host, "/", commit_query, access_key, secret_key, session_token)
-            client.post(
+            commit_body = json.dumps({"SessionKey": session_key}, separators=(",", ":")).encode("utf-8")
+            commit_headers = self._aws_v4_headers("POST", vod_host, "/", commit_query, access_key, secret_key, session_token, payload=commit_body)
+            commit_resp = client.post(
                 f"https://{vod_host}/?{commit_query}",
                 headers={**commit_headers, "Content-Type": "application/json"},
-                json={"SessionKey": session_key},
+                content=commit_body,
             )
+            if commit_resp.status_code != 200:
+                msg = f"剪映确认 VOD 上传失败 (HTTP {commit_resp.status_code})"
+                raise ASREngineError(msg)
+            if error := (commit_resp.json().get("ResponseMetadata") or {}).get("Error"):
+                msg = f"剪映确认 VOD 上传失败: {error}"
+                raise ASREngineError(msg)
 
             # 5. 提交音频转字幕任务
             submit_path = "/lv/v1/audio_subtitle/submit"
@@ -431,13 +483,9 @@ class JianyingASREngine(BaseASREngine):
                     "words_per_line": 16,
                 },
             )
-            if submit_resp.status_code != 200:
-                msg = f"剪映提交识别任务失败 (HTTP {submit_resp.status_code})"
-                raise ASREngineError(msg)
-            submit_json = submit_resp.json()
-            query_id = submit_json.get("data", {}).get("id")
+            query_id = self._response_data(submit_resp, "提交识别任务").get("id")
             if not query_id:
-                msg = f"剪映未返回任务 ID: {submit_resp.text[:200]}"
+                msg = "剪映未返回任务 ID"
                 raise ASREngineError(msg)
 
             # 6. 轮询结果
@@ -449,17 +497,9 @@ class JianyingASREngine(BaseASREngine):
                     headers=self._build_headers(query_path),
                     json={"id": query_id, "pack_options": {"need_attribute": True}},
                 )
-                if q_resp.status_code != 200:
-                    msg = f"剪映查询任务失败 (HTTP {q_resp.status_code})"
-                    raise ASREngineError(msg)
-                q_json = q_resp.json()
-                data = q_json.get("data") or {}
-                if data.get("utterances"):
-                    utterances = data["utterances"]
+                data = self._response_data(q_resp, "查询任务")
+                if utterances := data.get("utterances"):
                     break
-                if q_json.get("ret") not in (None, "0", 0):
-                    msg = f"剪映云端识别失败: {q_json.get('errmsg', q_json)}"
-                    raise ASREngineError(msg)
                 time.sleep(self.poll_interval)
 
             if not utterances:
@@ -499,24 +539,51 @@ class LocalWhisperASREngine(BaseASREngine):
     """本地 Faster-Whisper 模型引擎（离线逐词时间戳）."""
 
     name = "whisper"
+    _model_lock = Lock()
     _cached_model: Any = None
-    _cached_key: tuple[str, str, str] | None = None
+    _cached_key: tuple[str, str, str, str | None, str | None, bool | None] | None = None
 
     def __init__(
         self,
         model_size: str = "small",
         device: str = "auto",
         compute_type: str = "int8",
+        hf_mirror: str = DEFAULT_WHISPER_HF_MIRROR,
+        model_dir: str = "",
     ) -> None:
         self.model_size = model_size
         self.device = device
         self.compute_type = compute_type
+        self.hf_mirror = hf_mirror
+        self.model_dir = model_dir
 
     def _get_model(self):
-        key = (self.model_size, self.device, self.compute_type)
-        if LocalWhisperASREngine._cached_model is not None and LocalWhisperASREngine._cached_key == key:
+        model_dir = Path(self.model_dir.strip()).expanduser() if self.model_dir.strip() else None
+        configured_dir = model_dir.resolve() if model_dir is not None and model_dir.is_dir() else None
+        model_path = Path(self.model_size).expanduser()
+        model_source = self.model_size
+        cache_dir = None
+        endpoint = None
+        token = None
+        if configured_dir is not None and (configured_dir / "model.bin").is_file():
+            model_source = str(configured_dir)
+        elif model_path.is_dir():
+            model_source = str(model_path.resolve())
+        else:
+            cache_dir = str(configured_dir) if configured_dir is not None else None
+            env_endpoint = os.environ.get("HF_ENDPOINT", "").strip().rstrip("/")
+            endpoint = env_endpoint or self.hf_mirror.strip().rstrip("/") or None
+            if not env_endpoint and endpoint and endpoint != "https://huggingface.co":
+                token = False  # 不向设置中指定的第三方镜像发送 Hugging Face 登录凭据。
+
+        key = (model_source, self.device, self.compute_type, cache_dir, endpoint, token)
+        with LocalWhisperASREngine._model_lock:
+            if LocalWhisperASREngine._cached_model is None or LocalWhisperASREngine._cached_key != key:
+                LocalWhisperASREngine._cached_model = self._load_model(model_source, cache_dir, endpoint, token)
+                LocalWhisperASREngine._cached_key = key
             return LocalWhisperASREngine._cached_model
 
+    def _load_model(self, model_source: str, cache_dir: str | None, endpoint: str | None, token: bool | None):
         try:
             from faster_whisper import WhisperModel
         except ImportError as e:
@@ -535,11 +602,34 @@ class LocalWhisperASREngine(BaseASREngine):
         if device == "cpu" and compute_type == "float16":
             compute_type = "int8"
 
-        logger.info("加载本地 Faster-Whisper 模型: %s (%s / %s)", self.model_size, device, compute_type)
-        model = WhisperModel(self.model_size, device=device, compute_type=compute_type)
-        LocalWhisperASREngine._cached_model = model
-        LocalWhisperASREngine._cached_key = key
-        return model
+        if not Path(model_source).is_dir():
+            from faster_whisper.utils import _MODELS
+            from huggingface_hub import snapshot_download
+
+            repo_id = model_source if "/" in model_source else _MODELS.get(model_source)
+            if repo_id is None:
+                msg = f"未知的 Faster-Whisper 模型规格: {model_source}"
+                raise ASREngineError(msg)
+
+            try:
+                # 按下载请求指定 endpoint，兼容已导入 huggingface_hub 的进程。
+                model_source = snapshot_download(
+                    repo_id,
+                    endpoint=endpoint,
+                    cache_dir=cache_dir,
+                    token=token,
+                    allow_patterns=["config.json", "preprocessor_config.json", "model.bin", "tokenizer.json", "vocabulary.*"],
+                )
+            except Exception as exc:
+                msg = f"Faster-Whisper 模型下载失败，请检查「HuggingFace 镜像地址」或填写「本地模型目录」。详情：{exc}"
+                raise ASREngineError(msg) from exc
+
+        logger.info("加载本地 Faster-Whisper 模型: %s (%s / %s)", model_source, device, compute_type)
+        try:
+            return WhisperModel(model_source, device=device, compute_type=compute_type)
+        except (TimeoutError, httpx.TimeoutException) as exc:
+            msg = "Faster-Whisper 模型加载超时，请检查「HuggingFace 镜像地址」或填写完整的「本地模型目录」"
+            raise ASREngineError(msg) from exc
 
     def transcribe(self, audio_path: Path, language_hint: str | None = None) -> ASRResult:
         model = self._get_model()
@@ -589,6 +679,8 @@ def create_asr_engine(
     whisper_model_size: str = "small",
     whisper_device: str = "auto",
     whisper_compute_type: str = "int8",
+    whisper_hf_mirror: str = DEFAULT_WHISPER_HF_MIRROR,
+    whisper_model_dir: str = "",
 ) -> BaseASREngine:
     kind = ASREngineType.from_str(engine_type)
     if kind == ASREngineType.BCUT:
@@ -599,6 +691,8 @@ def create_asr_engine(
         model_size=whisper_model_size,
         device=whisper_device,
         compute_type=whisper_compute_type,
+        hf_mirror=whisper_hf_mirror,
+        model_dir=whisper_model_dir,
     )
 
 
@@ -611,6 +705,8 @@ def transcribe_audio_with_fallback(
     whisper_model_size: str = "small",
     whisper_device: str = "auto",
     whisper_compute_type: str = "int8",
+    whisper_hf_mirror: str = DEFAULT_WHISPER_HF_MIRROR,
+    whisper_model_dir: str = "",
 ) -> ASRResult:
     """按用户设置调用首选 ASR 引擎，失败且开启回退时依次尝试备选引擎."""
     primary = ASREngineType.from_str(primary_engine)
@@ -627,6 +723,8 @@ def transcribe_audio_with_fallback(
             whisper_model_size=whisper_model_size,
             whisper_device=whisper_device,
             whisper_compute_type=whisper_compute_type,
+            whisper_hf_mirror=whisper_hf_mirror,
+            whisper_model_dir=whisper_model_dir,
         )
         try:
             res = engine.transcribe(audio_path, language_hint=language_hint)

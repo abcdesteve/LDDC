@@ -69,6 +69,8 @@ class Config(dict):
             "whisper_model_size": "small",  # tiny / base / small / medium / large-v3
             "whisper_device": "auto",  # auto / cpu / cuda
             "whisper_compute_type": "int8",
+            "whisper_hf_mirror": "https://hf-mirror.com",
+            "whisper_model_dir": "",
 
             "translate_source": "BING",
             "translate_target_lang": "SIMPLIFIED_CHINESE",

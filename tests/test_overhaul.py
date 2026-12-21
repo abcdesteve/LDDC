@@ -416,7 +416,16 @@ def test_fluent_gui_smoke(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
     app.processEvents()
     win.switchTo(win.settingsPage)
     app.processEvents()
+    for card, value in (
+        (win.settingsPage.whisperMirrorCard, "https://mirror.example"),
+        (win.settingsPage.whisperModelDirCard, str(tmp_path)),
+    ):
+        card.lineEdit.setText(f" {value} ")
+        card.lineEdit.editingFinished.emit()
     win.switchTo(win.workspacePage)
     app.processEvents()
+    pipeline_config = win.workspacePage._build_pipeline_config()
+    assert pipeline_config.whisper_hf_mirror == "https://mirror.example"
+    assert pipeline_config.whisper_model_dir == str(tmp_path)
 
     win.close()

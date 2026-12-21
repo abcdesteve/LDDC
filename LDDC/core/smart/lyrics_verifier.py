@@ -59,7 +59,7 @@ class VerificationResult:
     matched_track_pair: str = "none"
     median_line_diff_ms: int | None = None
     p90_line_diff_ms: int | None = None
-    end_ts_diff_ms: int | None = None
+    end_ts_diff_ms: int | None = None  # 两条轨道最后一句的起始时间差
     line_count_ratio: float = 0.0
     duration_diff_ms: int | None = None
 
@@ -130,24 +130,13 @@ def _transliterate_orig_to_latin(text: str) -> tuple[str, bool]:
     return "", False
 
 
-def _line_start_end(line: LyricsLine) -> tuple[int | None, int | None]:
-    s = line.words[0].start if line.words and line.words[0].start is not None else line.start
-    e = line.words[-1].end if line.words and line.words[-1].end is not None else (line.end or s)
-    return s, e
+def _line_start(line: LyricsLine) -> int | None:
+    return line.start if line.start is not None else (line.words[0].start if line.words else None)
 
 
 def _extract_timing_stats(lines: Sequence[LyricsLine]) -> tuple[int | None, int | None]:
-    starts: list[int] = []
-    ends: list[int] = []
-    for line in lines:
-        s, e = _line_start_end(line)
-        if s is not None:
-            starts.append(s)
-        if e is not None:
-            ends.append(e)
-    if not starts:
-        return None, None
-    return min(starts), max(ends) if ends else max(starts)
+    starts = [start for line in lines if (start := _line_start(line)) is not None]
+    return (starts[0], starts[-1]) if starts else (None, None)
 
 
 def _compare_text_tracks(
@@ -237,11 +226,11 @@ def _check_timing_alignment(
     first_a, last_a = _extract_timing_stats(body_a)
     first_b, last_b = _extract_timing_stats(body_b)
 
-    if first_a is None or first_b is None:
+    if first_a is None or first_b is None or last_a is None or last_b is None:
         return 1.0, None, None, None, None, ""
 
     first_diff = abs(first_a - first_b)
-    end_diff = abs((last_a or first_a) - (last_b or first_b))
+    last_start_diff = abs(last_a - last_b)
 
     # 逐行配对时间差：若缺乏文本配对（如无离线转写的日韩跨轨），按相同索引抽样比对
     pairs = list(matched_pairs)
@@ -250,8 +239,8 @@ def _check_timing_alignment(
 
     line_diffs: list[int] = []
     for ia, ib in pairs:
-        sa, _ = _line_start_end(body_a[ia])
-        sb, _ = _line_start_end(body_b[ib])
+        sa = _line_start(body_a[ia])
+        sb = _line_start(body_b[ib])
         if sa is not None and sb is not None:
             line_diffs.append(abs(sa - sb))
 
@@ -261,7 +250,7 @@ def _check_timing_alignment(
         p90_idx = min(len(sorted_d) - 1, int(round(0.9 * (len(sorted_d) - 1))))
         p90_diff: int | None = sorted_d[p90_idx]
     else:
-        p90_diff = max(first_diff, end_diff)
+        p90_diff = max(first_diff, last_start_diff)
 
     # 严格一票否决规则（针对不同前奏长度、不同间奏、不同旋律循环次数）
     reject_reason = ""
@@ -271,16 +260,16 @@ def _check_timing_alignment(
         reject_reason = f"整体时间轴偏移过大 (中位 {median_diff}ms)"
     elif p90_diff is not None and p90_diff > 4500:
         reject_reason = f"后半段存在明显时间轴漂移或循环次数差异 (P90 {p90_diff}ms)"
-    elif end_diff > 5000:
-        reject_reason = f"尾句时间偏差过大 ({end_diff}ms)"
+    elif last_start_diff > 5000:
+        reject_reason = f"尾句时间偏差过大 ({last_start_diff}ms)"
 
     first_score = 1.0 if first_diff <= 1000 else max(0.0, 1.0 - (first_diff - 1000) / 3500.0)
     med_score = 1.0 if (median_diff or 0) <= 800 else max(0.0, 1.0 - ((median_diff or 0) - 800) / 2500.0)
     p90_score = 1.0 if (p90_diff or 0) <= 1500 else max(0.0, 1.0 - ((p90_diff or 0) - 1500) / 4000.0)
-    end_score = 1.0 if end_diff <= 1800 else max(0.0, 1.0 - (end_diff - 1800) / 4500.0)
+    end_score = 1.0 if last_start_diff <= 1800 else max(0.0, 1.0 - (last_start_diff - 1800) / 4500.0)
     range_score = 0.30 * first_score + 0.30 * med_score + 0.25 * p90_score + 0.15 * end_score
 
-    return range_score, first_diff, median_diff, p90_diff, end_diff, reject_reason
+    return range_score, first_diff, median_diff, p90_diff, last_start_diff, reject_reason
 
 
 def verify_lyrics_match(
