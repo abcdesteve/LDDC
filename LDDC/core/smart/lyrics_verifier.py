@@ -134,6 +134,99 @@ def _line_start(line: LyricsLine) -> int | None:
     return line.start if line.start is not None else (line.words[0].start if line.words else None)
 
 
+def is_lyrics_verbatim(lyrics: Lyrics | None) -> bool:
+    """判断歌词的原文或注音轨道是否具备真实逐字时间戳（排除仅单行异常拆词的误判）."""
+    if not lyrics:
+        return False
+    for key in ("orig", "roma"):
+        lines = lyrics.get(key)
+        if not lines:
+            continue
+        non_empty = [ln for ln in lines if "".join(w.text for w in ln.words).strip()]
+        if not non_empty:
+            continue
+        timed_multi = sum(
+            1
+            for ln in non_empty
+            if len(ln.words) > 1 and any(w.start is not None or w.end is not None for w in ln.words)
+        )
+        if len(non_empty) <= 3:
+            if timed_multi >= 1:
+                return True
+        elif timed_multi >= max(2, int(len(non_empty) * 0.25)):
+            return True
+    return False
+
+
+def describe_lyrics_timing_kind(lyrics: Lyrics | None) -> str:
+    """返回歌词时间轴粒度标签：逐字 / 逐行 / 纯文本."""
+    if not lyrics:
+        return "纯文本"
+    if is_lyrics_verbatim(lyrics):
+        return "逐字"
+    for key in ("orig", "roma"):
+        lines = lyrics.get(key) or []
+        if any(_line_start(ln) is not None for ln in lines):
+            return "逐行"
+    return "纯文本"
+
+
+def score_and_tag_candidate(
+    cand: CandidateMatch,
+    *,
+    embedded_lyrics: Lyrics | None,
+    verify_threshold: float = 0.60,
+    custom_credit_patterns: Sequence[str] | None = None,
+) -> CandidateMatch:
+    """统一计算候选歌词的类型标签、严格版本校验分与综合排名分（兼顾逐字与非逐字歌词）."""
+    lyr = cand.lyrics
+    timing_kind = describe_lyrics_timing_kind(lyr)
+    is_verbatim = timing_kind == "逐字"
+    has_timestamps = timing_kind != "纯文本"
+    has_ts = bool(lyr.get("ts"))
+    has_roma = bool(lyr.get("roma"))
+
+    tags: list[str] = [cand.song_info.source.name, timing_kind]
+    if has_ts:
+        tags.append("翻译")
+    if has_roma:
+        tags.append("注音")
+    cand.tags_summary = tags
+
+    has_embedded_vocal = bool(embedded_lyrics and (embedded_lyrics.get("orig") or embedded_lyrics.get("roma")))
+    if has_embedded_vocal and embedded_lyrics is not None:
+        ver = verify_lyrics_match(
+            embedded_lyrics,
+            lyr,
+            threshold=verify_threshold,
+            custom_credit_patterns=custom_credit_patterns,
+        )
+        cand.verification = ver
+        # 校验分保持纯版本匹配度；逐字仅作为温和加分项，避免低匹配逐字覆盖高匹配逐行歌词
+        verbatim_bonus = 0.06 if is_verbatim else (0.0 if has_timestamps else -0.15)
+        track_bonus = (0.03 if has_ts else 0.0) + (0.03 if has_roma else 0.0)
+        cand.final_score = round(ver.total_score + verbatim_bonus + track_bonus + (cand.meta_score / 1000.0), 4)
+    else:
+        cand.verification = None
+        verbatim_bonus = 8.0 if is_verbatim else (0.0 if has_timestamps else -25.0)
+        track_bonus = (3.0 if has_ts else 0.0) + (2.0 if has_roma else 0.0)
+        cand.final_score = round((cand.meta_score + verbatim_bonus + track_bonus) / 100.0, 4)
+    return cand
+
+
+def rank_candidates(candidates: list[CandidateMatch]) -> list[CandidateMatch]:
+    """按匹配通过性、综合排名分排序（不再让低分逐字硬覆盖高分逐行歌词）."""
+    candidates.sort(
+        key=lambda c: (
+            bool(c.verification.is_match) if c.verification else (describe_lyrics_timing_kind(c.lyrics) != "纯文本"),
+            c.final_score,
+            is_lyrics_verbatim(c.lyrics),
+        ),
+        reverse=True,
+    )
+    return candidates
+
+
 def _extract_timing_stats(lines: Sequence[LyricsLine]) -> tuple[int | None, int | None]:
     starts = [start for line in lines if (start := _line_start(line)) is not None]
     return (starts[0], starts[-1]) if starts else (None, None)
@@ -226,6 +319,8 @@ def _check_timing_alignment(
     first_a, last_a = _extract_timing_stats(body_a)
     first_b, last_b = _extract_timing_stats(body_b)
 
+    if first_a is not None and first_b is None:
+        return 0.0, None, None, None, None, "候选歌词缺少时间戳，无法校验版本时间轴"
     if first_a is None or first_b is None or last_a is None or last_b is None:
         return 1.0, None, None, None, None, ""
 
@@ -284,10 +379,7 @@ def verify_lyrics_match(
     - 严查总时长、前奏首句时间差、逐行中位/P90 漂移、尾句时间差及行数循环比例，
       任何一项对不上直接拒绝，宁可不用也不错配。
     """
-    cand_is_verbatim = (
-        candidate.types.get("orig") == LyricsType.VERBATIM
-        or candidate.types.get("roma") == LyricsType.VERBATIM
-    )
+    cand_is_verbatim = is_lyrics_verbatim(candidate)
 
     emb_orig = get_body_lyric_lines(embedded.get("orig") or [], custom_patterns=custom_credit_patterns) if embedded.get("orig") else []
     cand_orig = get_body_lyric_lines(candidate.get("orig") or [], custom_patterns=custom_credit_patterns) if candidate.get("orig") else []
@@ -388,7 +480,7 @@ def verify_lyrics_match(
     )
 
     has_timing = first_diff is not None
-    total_score = (0.55 * content_score + 0.45 * range_score) if has_timing else content_score
+    total_score = (0.55 * content_score + 0.45 * range_score) if (has_timing or timing_reject) else content_score
 
     # 5. 一票否决门限检查（对不上就绝不采用）
     reason = "版本匹配"
@@ -547,39 +639,16 @@ def fetch_and_verify_candidates(
         except (LyricsNotFoundError, Exception):
             return None
 
-        ver: VerificationResult | None = None
-        is_verbatim = lyr.types.get("orig") == LyricsType.VERBATIM or lyr.types.get("roma") == LyricsType.VERBATIM
-        has_ts = "ts" in lyr and bool(lyr["ts"])
-        has_roma = "roma" in lyr and bool(lyr["roma"])
-
-        tags: list[str] = [cand_info.source.name]
-        if is_verbatim:
-            tags.append("逐字")
-        if has_ts:
-            tags.append("翻译")
-        if has_roma:
-            tags.append("注音")
-
-        if has_embedded_vocal and embedded_lyrics is not None:
-            ver = verify_lyrics_match(
-                embedded_lyrics,
-                lyr,
-                threshold=verify_threshold,
-                custom_credit_patterns=custom_credit_patterns,
-            )
-            bonus = (0.08 if is_verbatim else 0.0) + (0.03 if has_ts else 0.0) + (0.03 if has_roma else 0.0)
-            final_score = ver.total_score + bonus + (meta_score / 1000.0)
-        else:
-            bonus = (12.0 if is_verbatim else 0.0) + (4.0 if has_ts else 0.0) + (2.0 if has_roma else 0.0)
-            final_score = (meta_score + bonus) / 100.0
-
-        return CandidateMatch(
+        cand = CandidateMatch(
             song_info=cand_info,
             lyrics=lyr,
             meta_score=meta_score,
-            verification=ver,
-            final_score=final_score,
-            tags_summary=tags,
+        )
+        return score_and_tag_candidate(
+            cand,
+            embedded_lyrics=embedded_lyrics if has_embedded_vocal else None,
+            verify_threshold=verify_threshold,
+            custom_credit_patterns=custom_credit_patterns,
         )
 
     with ThreadPoolExecutor(max_workers=6) as pool:
@@ -592,12 +661,4 @@ def fetch_and_verify_candidates(
             except Exception:
                 continue
 
-    candidates.sort(
-        key=lambda c: (
-            bool(c.verification.is_match) if c.verification else True,
-            c.lyrics.types.get("orig") == LyricsType.VERBATIM or c.lyrics.types.get("roma") == LyricsType.VERBATIM,
-            c.final_score,
-        ),
-        reverse=True,
-    )
-    return candidates
+    return rank_candidates(candidates)

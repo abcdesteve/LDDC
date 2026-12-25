@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import re
+import shutil
+import subprocess
+import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import QRectF, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QRectF, Qt, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QMouseEvent, QPainter
 from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
 from qfluentwidgets import (
@@ -84,7 +87,6 @@ def _parse_enhanced_body(body: str, line_start_ms: int) -> tuple[PreviewLine, in
     words: list[PreviewWord] = []
     explicit_end: int | None = None
 
-    # 首个 <ts> 前若有残留文字，挂到 line_start_ms
     if matches[0].start() > 0:
         prefix_txt = body[: matches[0].start()]
         if prefix_txt.strip():
@@ -96,7 +98,6 @@ def _parse_enhanced_body(body: str, line_start_ms: int) -> tuple[PreviewLine, in
         next_match = matches[idx + 1] if idx + 1 < len(matches) else None
         seg_text = body[m.end() : next_match.start()] if next_match is not None else body[m.end() :]
         if seg_text == "":
-            # 结尾标签或双时间戳的结束标签：更新上一个字的 end_ms
             if words and w_start >= words[-1].start_ms:
                 words[-1].end_ms = w_start
             explicit_end = w_start if explicit_end is None else max(explicit_end, w_start)
@@ -130,7 +131,6 @@ def parse_lrc_for_preview(lrc_text: str) -> list[PreviewGroup]:
         if not stripped or _META_TAG_RE.match(stripped):
             continue
 
-        # 提取行首连续的 [mm:ss.xx] 标签
         ts_list: list[int] = []
         pos = 0
         while True:
@@ -174,13 +174,11 @@ def parse_lrc_for_preview(lrc_text: str) -> list[PreviewGroup]:
                 ),
             )
 
-    # 补齐每组与非逐字行的合理结束时间
     for idx, grp in enumerate(groups):
         next_start = groups[idx + 1].start_ms if idx + 1 < len(groups) else None
         if grp.end_ms <= grp.start_ms:
             grp.end_ms = next_start if (next_start is not None and next_start > grp.start_ms) else grp.start_ms + 4000
         elif next_start is not None and grp.end_ms > next_start + 500:
-            # 防止异常长尾遮挡下一句判断，仅保留合法范围
             grp.end_ms = max(grp.start_ms + 100, grp.end_ms)
 
         for pline in grp.lines:
@@ -196,7 +194,6 @@ def compute_group_playback(groups: Sequence[PreviewGroup], position_ms: int) -> 
     if not groups or position_ms < groups[0].start_ms:
         return -1, []
 
-    # 二分定位最后一个 start_ms <= position_ms 的组
     lo, hi = 0, len(groups) - 1
     active_idx = 0
     while lo <= hi:
@@ -228,6 +225,56 @@ def compute_group_playback(groups: Sequence[PreviewGroup], position_ms: int) -> 
 def _format_mmss(ms: int) -> str:
     sec = max(0, int(ms) // 1000)
     return f"{sec // 60:02d}:{sec % 60:02d}"
+
+
+class _FFmpegWavTranscodeWorker(QThread):
+    """当系统多媒体后端无法直接解码某些音频（如 APE/OGG/OPUS/部分 FLAC）时，后台转为临时 PCM WAV."""
+
+    finished_transcode = Signal(object, object, str)  # original_path, wav_path | None, error_msg
+
+    def __init__(self, source_path: Path, parent=None) -> None:
+        super().__init__(parent)
+        self._source_path = source_path
+
+    def run(self) -> None:
+        ffmpeg_bin = shutil.which("ffmpeg")
+        if not ffmpeg_bin:
+            self.finished_transcode.emit(self._source_path, None, "未检测到 ffmpeg，无法转码预览该音频格式")
+            return
+        try:
+            tmp_dir = Path(tempfile.gettempdir()) / "lddc_preview_cache"
+            tmp_dir.mkdir(parents=True, exist_ok=True)
+            wav_path = tmp_dir / f"preview_{abs(hash((str(self._source_path), self._source_path.stat().st_mtime_ns)))}.wav"
+            if not wav_path.is_file() or wav_path.stat().st_size == 0:
+                proc = subprocess.run(
+                    [
+                        ffmpeg_bin,
+                        "-y",
+                        "-v",
+                        "error",
+                        "-i",
+                        str(self._source_path),
+                        "-vn",
+                        "-acodec",
+                        "pcm_s16le",
+                        "-ar",
+                        "44100",
+                        "-ac",
+                        "2",
+                        str(wav_path),
+                    ],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    timeout=45,
+                )
+                if proc.returncode != 0 or not wav_path.is_file():
+                    err = (proc.stderr or "ffmpeg 转码失败").strip()[:160]
+                    self.finished_transcode.emit(self._source_path, None, err)
+                    return
+            self.finished_transcode.emit(self._source_path, wav_path, "")
+        except Exception as exc:
+            self.finished_transcode.emit(self._source_path, None, str(exc))
 
 
 @dataclass(slots=True)
@@ -355,7 +402,6 @@ class _KaraokeLyricsCanvas(QWidget):
                         visual_rows.append(_VisualRow(y, row_h, l_idx, True, is_primary, cur_boxes))
                         y += row_h
                 else:
-                    # 普通行按字符软换行
                     text = pline.text
                     chunk = ""
                     for ch in text:
@@ -454,20 +500,25 @@ class _KaraokeLyricsCanvas(QWidget):
             for row in gl.rows:
                 font = (self._primary_active_font if is_active else self._primary_font) if row.is_primary else self._sub_font
                 painter.setFont(font)
-                fm = QFontMetrics(font)
-                baseline_y = row.y + (row.height + fm.ascent() - fm.descent()) / 2.0
 
                 if not is_active:
                     painter.setPen(inactive_pri if row.is_primary else inactive_sub)
                     for box in row.boxes:
-                        painter.drawText(QRectF(box.x, row.y, box.width + 4.0, row.height), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, box.text)
+                        painter.drawText(
+                            QRectF(box.x, row.y, box.width + 4.0, row.height),
+                            Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+                            box.text,
+                        )
                     continue
 
-                # 激活组：逐行高亮或逐字平滑变色
                 if not row.is_verbatim:
                     painter.setPen(accent)
                     for box in row.boxes:
-                        painter.drawText(QRectF(box.x, row.y, box.width + 4.0, row.height), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, box.text)
+                        painter.drawText(
+                            QRectF(box.x, row.y, box.width + 4.0, row.height),
+                            Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+                            box.text,
+                        )
                     continue
 
                 prog_list = self._active_progress[row.line_index] if row.line_index < len(self._active_progress) else []
@@ -483,7 +534,6 @@ class _KaraokeLyricsCanvas(QWidget):
                         painter.setPen(accent)
                         painter.drawText(rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, box.text)
                     else:
-                        # 先画未唱底色，再按进度的裁剪矩形覆盖主题色，实现平滑卡拉 OK 扫色
                         painter.setPen(base_color)
                         painter.drawText(rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, box.text)
                         painter.save()
@@ -491,7 +541,6 @@ class _KaraokeLyricsCanvas(QWidget):
                         painter.setPen(accent)
                         painter.drawText(rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, box.text)
                         painter.restore()
-                    _ = baseline_y
 
         painter.end()
 
@@ -547,15 +596,26 @@ class LyricsPreviewPlayer(QWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._audio_path: Path | None = None
+        self._active_media_path: Path | None = None
+        self._fallback_wav_path: Path | None = None
+        self._fallback_attempted: bool = False
+        self._transcode_worker: _FFmpegWavTranscodeWorker | None = None
+
         self._duration_ms: int = 0
         self._position_ms: int = 0
         self._dragging_slider: bool = False
+        self._pending_play: bool = False
+        self._pending_seek_ms: int | None = None
+        self._muted: bool = False
+        self._volume_pct: int = 90
+
         self._player = None
         self._audio_output = None
+        self._media_devices = None
         self._multimedia_ready = False
 
-        self._init_media_backend()
         self._init_ui()
+        self._init_media_backend()
 
         self._tick_timer = QTimer(self)
         self._tick_timer.setInterval(30)
@@ -563,35 +623,66 @@ class LyricsPreviewPlayer(QWidget):
 
     def _init_media_backend(self) -> None:
         try:
-            from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
+            from PySide6.QtMultimedia import QAudioOutput, QMediaDevices, QMediaPlayer
 
-            self._audio_output = QAudioOutput(self)
-            self._audio_output.setVolume(0.85)
+            self._media_devices = QMediaDevices(self)
+            self._media_devices.audioOutputsChanged.connect(self._sync_default_audio_device)
+
+            default_dev = QMediaDevices.defaultAudioOutput()
+            if not default_dev.isNull():
+                self._audio_output = QAudioOutput(default_dev, self)
+            else:
+                self._audio_output = QAudioOutput(self)
+            self._audio_output.setMuted(False)
+            self._audio_output.setVolume(self._volume_pct / 100.0)
+
             self._player = QMediaPlayer(self)
             self._player.setAudioOutput(self._audio_output)
             self._player.durationChanged.connect(self._on_duration_changed)
             self._player.positionChanged.connect(self._on_position_changed)
             self._player.playbackStateChanged.connect(self._on_playback_state_changed)
+            self._player.mediaStatusChanged.connect(self._on_media_status_changed)
+            self._player.errorOccurred.connect(self._on_player_error)
             self._multimedia_ready = True
         except Exception as exc:
             logger.warning("初始化 QtMultimedia 播放器失败，降级为手动进度预览: %s", exc)
             self._player = None
             self._audio_output = None
             self._multimedia_ready = False
+            self._set_audio_hint(f"音频后端不可用: {exc}")
+
+    def _sync_default_audio_device(self) -> None:
+        """跟随系统默认输出设备切换（如插拔耳机/音箱），避免切设备后无声."""
+        if self._audio_output is None:
+            return
+        try:
+            from PySide6.QtMultimedia import QMediaDevices
+
+            default_dev = QMediaDevices.defaultAudioOutput()
+            if not default_dev.isNull() and self._audio_output.device() != default_dev:
+                self._audio_output.setDevice(default_dev)
+                self._audio_output.setMuted(self._muted)
+                self._audio_output.setVolume(0.0 if self._muted else self._volume_pct / 100.0)
+        except Exception as exc:
+            logger.debug("刷新默认音频输出设备失败: %s", exc)
 
     def _init_ui(self) -> None:
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 4, 0, 0)
-        root.setSpacing(8)
+        root.setSpacing(6)
 
         self.lyricsView = KaraokeLyricsView(self)
         self.lyricsView.seekRequested.connect(self._on_lyric_clicked)
         root.addWidget(self.lyricsView, 1)
 
+        self.audioHintLabel = CaptionLabel("", self)
+        self.audioHintLabel.setVisible(False)
+        root.addWidget(self.audioHintLabel)
+
         ctrl_card = CardWidget(self)
         ctrl_layout = QHBoxLayout(ctrl_card)
         ctrl_layout.setContentsMargins(10, 6, 12, 6)
-        ctrl_layout.setSpacing(8)
+        ctrl_layout.setSpacing(6)
 
         self.playBtn = TransparentToolButton(FluentIcon.PLAY, ctrl_card)
         self.playBtn.setToolTip("播放 / 暂停预览")
@@ -617,22 +708,74 @@ class LyricsPreviewPlayer(QWidget):
         self.durLabel.setMinimumWidth(38)
         self.durLabel.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
+        self.muteBtn = TransparentToolButton(FluentIcon.VOLUME, ctrl_card)
+        self.muteBtn.setToolTip("静音 / 取消静音")
+        self.muteBtn.clicked.connect(self._toggle_mute)
+
+        self.volumeSlider = Slider(Qt.Orientation.Horizontal, ctrl_card)
+        self.volumeSlider.setRange(0, 100)
+        self.volumeSlider.setValue(self._volume_pct)
+        self.volumeSlider.setFixedWidth(72)
+        self.volumeSlider.setToolTip("预览音量")
+        self.volumeSlider.valueChanged.connect(self._on_volume_changed)
+
         ctrl_layout.addWidget(self.playBtn)
         ctrl_layout.addWidget(self.stopBtn)
         ctrl_layout.addWidget(self.posLabel)
         ctrl_layout.addWidget(self.seekSlider, 1)
         ctrl_layout.addWidget(self.durLabel)
+        ctrl_layout.addWidget(self.muteBtn)
+        ctrl_layout.addWidget(self.volumeSlider)
 
         root.addWidget(ctrl_card)
+
+    def _set_audio_hint(self, text: str) -> None:
+        self.audioHintLabel.setText(text)
+        self.audioHintLabel.setVisible(bool(text))
+
+    def _toggle_mute(self) -> None:
+        self._muted = not self._muted
+        self.muteBtn.setIcon(FluentIcon.MUTE if self._muted else FluentIcon.VOLUME)
+        if self._audio_output is not None:
+            self._audio_output.setMuted(self._muted)
+            self._audio_output.setVolume(0.0 if self._muted else self._volume_pct / 100.0)
+
+    def _on_volume_changed(self, value: int) -> None:
+        self._volume_pct = max(0, min(100, int(value)))
+        if self._volume_pct > 0 and self._muted:
+            self._muted = False
+            self.muteBtn.setIcon(FluentIcon.VOLUME)
+        elif self._volume_pct == 0:
+            self.muteBtn.setIcon(FluentIcon.MUTE)
+        if self._audio_output is not None:
+            self._audio_output.setMuted(self._muted)
+            self._audio_output.setVolume(0.0 if self._muted else self._volume_pct / 100.0)
+
+    def _apply_media_source(self, media_path: Path) -> None:
+        if self._player is None:
+            return
+        self._sync_default_audio_device()
+        self._active_media_path = media_path
+        self._player.setSource(QUrl.fromLocalFile(str(media_path)))
 
     def load_audio(self, path: Path | None, *, fallback_duration_ms: int | None = None) -> None:
         """绑定待预览的音频文件；切换曲目时自动停止上一首."""
         normalized = path if (path is not None and path.is_file()) else None
-        if normalized == self._audio_path and (fallback_duration_ms is None or self._duration_ms > 0):
+        source_loaded = self._player is not None and not self._player.source().isEmpty()
+        if (
+            normalized == self._audio_path
+            and (normalized is None or source_loaded)
+            and (fallback_duration_ms is None or self._duration_ms > 0)
+        ):
             return
 
         self.stop()
         self._audio_path = normalized
+        self._active_media_path = None
+        self._fallback_wav_path = None
+        self._fallback_attempted = False
+        self._pending_play = False
+        self._pending_seek_ms = None
         self._position_ms = 0
         self._duration_ms = max(0, int(fallback_duration_ms or 0))
         self.posLabel.setText("00:00")
@@ -640,9 +783,10 @@ class LyricsPreviewPlayer(QWidget):
         self.seekSlider.setRange(0, self._duration_ms)
         self.seekSlider.setValue(0)
         self.lyricsView.set_position(0, auto_scroll=False)
+        self._set_audio_hint("")
 
         if normalized is not None and self._player is not None:
-            self._player.setSource(QUrl.fromLocalFile(str(normalized)))
+            self._apply_media_source(normalized)
             self.playBtn.setEnabled(True)
             self.stopBtn.setEnabled(True)
         else:
@@ -660,9 +804,12 @@ class LyricsPreviewPlayer(QWidget):
             except OSError:
                 if target_path != self._audio_path:
                     return
+        self._pending_play = False
+        self._pending_seek_ms = None
         if self._player is not None:
             self._player.stop()
             self._player.setSource(QUrl())
+        self._active_media_path = None
         self._tick_timer.stop()
         self.playBtn.setIcon(FluentIcon.PLAY)
 
@@ -670,7 +817,8 @@ class LyricsPreviewPlayer(QWidget):
         """写入完成后重新挂载当前音频源（保持暂停，随时可点播）."""
         if self._audio_path is not None and self._audio_path.is_file() and self._player is not None:
             if self._player.source().isEmpty():
-                self._player.setSource(QUrl.fromLocalFile(str(self._audio_path)))
+                target = self._fallback_wav_path if (self._fallback_wav_path and self._fallback_wav_path.is_file()) else self._audio_path
+                self._apply_media_source(target)
                 self.playBtn.setEnabled(True)
                 self.stopBtn.setEnabled(True)
 
@@ -687,18 +835,35 @@ class LyricsPreviewPlayer(QWidget):
             return
         from PySide6.QtMultimedia import QMediaPlayer
 
+        self._sync_default_audio_device()
+        if self._audio_output is not None:
+            self._audio_output.setMuted(self._muted)
+            self._audio_output.setVolume(0.0 if self._muted else self._volume_pct / 100.0)
+
         if self._player.source().isEmpty():
-            self._player.setSource(QUrl.fromLocalFile(str(self._audio_path)))
+            target = self._fallback_wav_path if (self._fallback_wav_path and self._fallback_wav_path.is_file()) else self._audio_path
+            self._pending_play = True
             if self._position_ms > 0:
-                self._player.setPosition(self._position_ms)
+                self._pending_seek_ms = self._position_ms
+            self._apply_media_source(target)
+            self._player.play()
+            return
 
         if self._player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
+            self._pending_play = False
             self._player.pause()
         else:
+            status = self._player.mediaStatus()
+            if status in (QMediaPlayer.MediaStatus.LoadingMedia, QMediaPlayer.MediaStatus.NoMedia):
+                self._pending_play = True
+                if self._position_ms > 0:
+                    self._pending_seek_ms = self._position_ms
             self._player.play()
 
     def stop(self) -> None:
         self._tick_timer.stop()
+        self._pending_play = False
+        self._pending_seek_ms = None
         if self._player is not None:
             self._player.stop()
         self._position_ms = 0
@@ -718,11 +883,73 @@ class LyricsPreviewPlayer(QWidget):
         self.lyricsView.set_position(pos, auto_scroll=True)
 
         if self._player is not None and self._audio_path is not None:
+            from PySide6.QtMultimedia import QMediaPlayer
+
             if self._player.source().isEmpty():
-                self._player.setSource(QUrl.fromLocalFile(str(self._audio_path)))
-            self._player.setPosition(pos)
-            if auto_play:
+                target = self._fallback_wav_path if (self._fallback_wav_path and self._fallback_wav_path.is_file()) else self._audio_path
+                self._pending_seek_ms = pos
+                self._pending_play = auto_play
+                self._apply_media_source(target)
+                if auto_play:
+                    self._player.play()
+                return
+
+            status = self._player.mediaStatus()
+            if status in (QMediaPlayer.MediaStatus.LoadingMedia, QMediaPlayer.MediaStatus.NoMedia):
+                self._pending_seek_ms = pos
+                if auto_play:
+                    self._pending_play = True
+            else:
+                self._player.setPosition(pos)
+                if auto_play:
+                    self._player.play()
+
+    def _on_media_status_changed(self, status) -> None:
+        if self._player is None:
+            return
+        from PySide6.QtMultimedia import QMediaPlayer
+
+        if status in (QMediaPlayer.MediaStatus.LoadedMedia, QMediaPlayer.MediaStatus.BufferedMedia):
+            if self._pending_seek_ms is not None:
+                pos = self._pending_seek_ms
+                self._pending_seek_ms = None
+                self._player.setPosition(pos)
+            if self._pending_play:
+                self._pending_play = False
                 self._player.play()
+            if not self._player.hasAudio() and self._audio_path is not None and not self._fallback_attempted:
+                self._trigger_wav_fallback("音频流未能被当前解码器识别")
+        elif status == QMediaPlayer.MediaStatus.InvalidMedia:
+            self._trigger_wav_fallback("系统解码器不支持该音频格式")
+
+    def _on_player_error(self, error, error_string: str) -> None:
+        logger.warning("预览播放器解码失败 (%s): %s", error, error_string)
+        self._trigger_wav_fallback(error_string or str(error))
+
+    def _trigger_wav_fallback(self, reason: str) -> None:
+        if self._audio_path is None or self._fallback_attempted:
+            self._set_audio_hint(f"无法播放该音频: {reason}")
+            return
+        self._fallback_attempted = True
+        self._set_audio_hint("正在通过 FFmpeg 兼容解码音频以恢复声音...")
+        self._transcode_worker = _FFmpegWavTranscodeWorker(self._audio_path, parent=self)
+        self._transcode_worker.finished_transcode.connect(self._on_wav_fallback_ready)
+        self._transcode_worker.start()
+
+    def _on_wav_fallback_ready(self, orig_path: Path, wav_path: Path | None, err_msg: str) -> None:
+        if orig_path != self._audio_path:
+            return
+        if wav_path is None or not wav_path.is_file():
+            self._set_audio_hint(f"预览音频解码失败: {err_msg}")
+            return
+        self._fallback_wav_path = wav_path
+        self._set_audio_hint("")
+        self._pending_play = True
+        if self._position_ms > 0:
+            self._pending_seek_ms = self._position_ms
+        self._apply_media_source(wav_path)
+        if self._player is not None:
+            self._player.play()
 
     def _on_lyric_clicked(self, start_ms: int) -> None:
         self.seek_to(start_ms, auto_play=self._player is not None and self._audio_path is not None)
@@ -774,3 +1001,5 @@ class LyricsPreviewPlayer(QWidget):
 
     def shutdown(self) -> None:
         self.release_audio()
+        if self._transcode_worker is not None and self._transcode_worker.isRunning():
+            self._transcode_worker.wait(1500)

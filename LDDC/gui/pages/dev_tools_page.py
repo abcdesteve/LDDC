@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QHBoxLayout,
     QHeaderView,
+    QSplitter,
     QStackedWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -51,6 +52,7 @@ from LDDC.core.smart import (
     PipelineConfig,
     SmartDebugSession,
     StepExecutionResult,
+    describe_lyrics_timing_kind,
 )
 from LDDC.core.song_info import AUDIO_FORMATS
 from LDDC.gui.components import (
@@ -208,12 +210,13 @@ class DevToolsPage(QWidget):
 
         root.addWidget(self.fileDropCard)
 
-        # 主体分栏：左侧 7 步触发器 + 右侧结果检查器与播放预览
-        body = QHBoxLayout()
-        body.setSpacing(14)
+        # 主体分栏：左侧 7 步触发器 + 右侧结果检查器与播放预览（支持拖拽调节宽窄）
+        self.bodySplitter = QSplitter(Qt.Orientation.Horizontal, self)
+        self.bodySplitter.setChildrenCollapsible(False)
+        self.bodySplitter.setHandleWidth(8)
 
         # 左侧步骤列表
-        steps_scroll = SmoothScrollArea(self)
+        steps_scroll = SmoothScrollArea(self.bodySplitter)
         steps_scroll.setWidgetResizable(True)
         steps_scroll.setStyleSheet(make_transparent_scroll_style())
         steps_scroll.enableTransparentBackground()
@@ -233,10 +236,10 @@ class DevToolsPage(QWidget):
         steps_layout.addStretch(1)
         steps_scroll.setWidget(steps_container)
 
-        body.addWidget(steps_scroll, 11)
+        self.bodySplitter.addWidget(steps_scroll)
 
         # 右侧检查器卡片
-        inspector_card = CardWidget(self)
+        inspector_card = CardWidget(self.bodySplitter)
         insp_layout = QVBoxLayout(inspector_card)
         insp_layout.setContentsMargins(16, 14, 16, 14)
         insp_layout.setSpacing(10)
@@ -271,55 +274,68 @@ class DevToolsPage(QWidget):
         self.detailEdit.setPlaceholderText("点击左侧任意步骤的“执行”按钮，即可在此查看该步的详细中间产物")
         self.inspectorStack.addWidget(self.detailEdit)
 
-        # 子页 1：候选校验对比表
+        # 子页 1：候选校验对比表（上下可拖拽分栏 + 全部列宽可自由拖动）
         cand_page = QWidget(inspector_card)
         cand_layout = QVBoxLayout(cand_page)
         cand_layout.setContentsMargins(0, 4, 0, 0)
-        cand_layout.setSpacing(8)
+        cand_layout.setSpacing(6)
 
-        self.candTable = TableWidget(cand_page)
-        self.candTable.setColumnCount(6)
-        self.candTable.setHorizontalHeaderLabels(["音源", "曲目", "时长", "校验", "综合分", "说明"])
+        self.candSplitter = QSplitter(Qt.Orientation.Vertical, cand_page)
+        self.candSplitter.setChildrenCollapsible(False)
+        self.candSplitter.setHandleWidth(6)
+
+        self.candTable = TableWidget(self.candSplitter)
+        self.candTable.setColumnCount(7)
+        self.candTable.setHorizontalHeaderLabels(["音源", "类型", "曲目", "时长", "校验", "综合分", "说明"])
         self.candTable.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.candTable.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.candTable.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.candTable.verticalHeader().hide()
+        self.candTable.verticalHeader().setDefaultSectionSize(34)
         self.candTable.setBorderVisible(False)
         self.candTable.setBorderRadius(6)
+        self.candTable.setWordWrap(False)
+        self.candTable.setMinimumHeight(160)
+        self.candTable.setHorizontalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        self.candTable.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        self.candTable.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         hdr = self.candTable.horizontalHeader()
-        hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
-        hdr.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-        hdr.setSectionResizeMode(2, QHeaderView.ResizeMode.Fixed)
-        hdr.setSectionResizeMode(3, QHeaderView.ResizeMode.Fixed)
-        hdr.setSectionResizeMode(4, QHeaderView.ResizeMode.Fixed)
-        hdr.setSectionResizeMode(5, QHeaderView.ResizeMode.Interactive)
-        self.candTable.setColumnWidth(0, 56)
-        self.candTable.setColumnWidth(2, 62)
-        self.candTable.setColumnWidth(3, 56)
-        self.candTable.setColumnWidth(4, 62)
-        self.candTable.setColumnWidth(5, 160)
+        hdr.setStretchLastSection(False)
+        hdr.setMinimumSectionSize(44)
+        for col, width in enumerate((56, 56, 175, 62, 56, 68, 160)):
+            hdr.setSectionResizeMode(col, QHeaderView.ResizeMode.Interactive)
+            self.candTable.setColumnWidth(col, width)
         self.candTable.itemSelectionChanged.connect(self._on_cand_row_changed)
-        cand_layout.addWidget(self.candTable, 5)
+        self.candSplitter.addWidget(self.candTable)
+
+        cand_bottom = QWidget(self.candSplitter)
+        cand_bottom_layout = QVBoxLayout(cand_bottom)
+        cand_bottom_layout.setContentsMargins(0, 4, 0, 0)
+        cand_bottom_layout.setSpacing(6)
 
         cand_action_row = QHBoxLayout()
-        self.selectedCandLabel = CaptionLabel("当前步骤 6 合并候选：未选定", cand_page)
-        self.btnUseCand = PushButton(FluentIcon.ACCEPT, "选为合并候选", cand_page)
+        self.selectedCandLabel = CaptionLabel("当前步骤 6 合并候选：未选定", cand_bottom)
+        self.btnUseCand = PushButton(FluentIcon.ACCEPT, "选为合并候选", cand_bottom)
         self.btnUseCand.setEnabled(False)
         self.btnUseCand.clicked.connect(self._on_choose_candidate)
-        self.btnClearCand = PushButton(FluentIcon.CLOSE, "不使用候选", cand_page)
+        self.btnClearCand = PushButton(FluentIcon.CLOSE, "不使用候选", cand_bottom)
         self.btnClearCand.setEnabled(False)
         self.btnClearCand.clicked.connect(self._on_clear_candidate)
         cand_action_row.addWidget(self.selectedCandLabel, 1)
         cand_action_row.addWidget(self.btnUseCand)
         cand_action_row.addWidget(self.btnClearCand)
-        cand_layout.addLayout(cand_action_row)
+        cand_bottom_layout.addLayout(cand_action_row)
 
-        self.candPreviewEdit = PlainTextEdit(cand_page)
+        self.candPreviewEdit = PlainTextEdit(cand_bottom)
         self.candPreviewEdit.setReadOnly(True)
         self.candPreviewEdit.setAcceptDrops(False)
         self.candPreviewEdit.setFont(mono)
         self.candPreviewEdit.setPlaceholderText("选中上方任意候选，可查看其原始歌词文本")
-        cand_layout.addWidget(self.candPreviewEdit, 4)
+        cand_bottom_layout.addWidget(self.candPreviewEdit, 1)
+
+        self.candSplitter.addWidget(cand_bottom)
+        self.candSplitter.setSizes([260, 200])
+        cand_layout.addWidget(self.candSplitter, 1)
         self.inspectorStack.addWidget(cand_page)
 
         # 子页 2：同步音频播放 + 逐字变色预览
@@ -334,9 +350,12 @@ class DevToolsPage(QWidget):
         self.inspectorStack.addWidget(player_page)
 
         insp_layout.addWidget(self.inspectorStack, 1)
-        body.addWidget(inspector_card, 13)
+        self.bodySplitter.addWidget(inspector_card)
+        self.bodySplitter.setStretchFactor(0, 11)
+        self.bodySplitter.setStretchFactor(1, 13)
+        self.bodySplitter.setSizes([470, 650])
 
-        root.addLayout(body, 1)
+        root.addWidget(self.bodySplitter, 1)
         self._on_select_step(DebugStepId.LOAD_EMBEDDED)
 
     def sync_from_config(self) -> None:
@@ -550,18 +569,20 @@ class DevToolsPage(QWidget):
         for idx, cand in enumerate(cands):
             self.candTable.insertRow(idx)
             si = cand.song_info
+            kind = describe_lyrics_timing_kind(cand.lyrics)
             if cand.verification:
                 v = cand.verification
                 ver_txt = "通过" if v.is_match else "拒绝"
                 score_txt = f"{v.total_score:.3f}"
-                reason_txt = v.reason
+                reason_txt = f"{v.reason} (排名 {cand.final_score:.3f})"
             else:
                 ver_txt = "未校验"
                 score_txt = f"{cand.meta_score:.1f}"
-                reason_txt = "/".join(cand.tags_summary)
+                reason_txt = f"{'/'.join(cand.tags_summary)} (排名 {cand.final_score:.3f})"
 
             vals = [
                 si.source.name,
+                kind,
                 si.artist_title() or si.title or "未知",
                 si.format_duration or "--:--",
                 ver_txt,
@@ -570,7 +591,7 @@ class DevToolsPage(QWidget):
             ]
             for col, text in enumerate(vals):
                 item = QTableWidgetItem(text)
-                if col in (0, 2, 3, 4):
+                if col in (0, 1, 3, 4, 5):
                     item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
                 self.candTable.setItem(idx, col, item)
 

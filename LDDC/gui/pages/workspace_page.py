@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QHBoxLayout,
     QHeaderView,
+    QSplitter,
     QStackedWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -55,6 +56,7 @@ from LDDC.core.smart import (
     OutputMode,
     PipelineConfig,
     SongProcessResult,
+    describe_lyrics_timing_kind,
     save_processed_lyrics,
 )
 from LDDC.core.song_info import AUDIO_FORMATS
@@ -187,12 +189,13 @@ class WorkspacePage(QWidget):
         opt_layout.addStretch(1)
         root.addWidget(options_card)
 
-        # 主工作区：左侧任务队列 + 右侧实时预览与候选切换
-        body_row = QHBoxLayout()
-        body_row.setSpacing(14)
+        # 主工作区：左侧任务队列 + 右侧实时预览与候选切换（支持自由拖拽分栏）
+        self.bodySplitter = QSplitter(Qt.Orientation.Horizontal, self)
+        self.bodySplitter.setChildrenCollapsible(False)
+        self.bodySplitter.setHandleWidth(8)
 
         # 左侧：拖拽卡片容器
-        self.dropCard = DropZoneCard(self)
+        self.dropCard = DropZoneCard(self.bodySplitter)
         self.dropCard.mimeDropped.connect(self._on_mime_dropped)
         drop_layout = QVBoxLayout(self.dropCard)
         drop_layout.setContentsMargins(12, 12, 12, 12)
@@ -218,23 +221,21 @@ class WorkspacePage(QWidget):
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.verticalHeader().hide()
+        self.table.verticalHeader().setDefaultSectionSize(36)
         self.table.setBorderVisible(False)
         self.table.setBorderRadius(6)
         self.table.setWordWrap(False)
         self.table.setAcceptDrops(False)  # 让外层 DropZoneCard 统一接管拖拽
+        self.table.setHorizontalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        self.table.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        self.table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
 
         header = self.table.horizontalHeader()
-        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Interactive)
-        header.setSectionResizeMode(2, QHeaderView.ResizeMode.Fixed)
-        header.setSectionResizeMode(3, QHeaderView.ResizeMode.Fixed)
-        header.setSectionResizeMode(4, QHeaderView.ResizeMode.Fixed)
-        header.setSectionResizeMode(5, QHeaderView.ResizeMode.Fixed)
-        self.table.setColumnWidth(1, 120)
-        self.table.setColumnWidth(2, 76)
-        self.table.setColumnWidth(3, 76)
-        self.table.setColumnWidth(4, 92)
-        self.table.setColumnWidth(5, 76)
+        header.setStretchLastSection(False)
+        header.setMinimumSectionSize(44)
+        for col, width in enumerate((210, 110, 68, 68, 86, 68)):
+            header.setSectionResizeMode(col, QHeaderView.ResizeMode.Interactive)
+            self.table.setColumnWidth(col, width)
         self.table.itemSelectionChanged.connect(self._on_table_selection_changed)
 
         self.queueStack.addWidget(self.table)
@@ -253,10 +254,10 @@ class WorkspacePage(QWidget):
         progress_row.addWidget(self.statusCaption)
         drop_layout.addLayout(progress_row)
 
-        body_row.addWidget(self.dropCard, 13)
+        self.bodySplitter.addWidget(self.dropCard)
 
         # 右侧：选中曲目预览与候选管理面板
-        preview_card = CardWidget(self)
+        preview_card = CardWidget(self.bodySplitter)
         preview_layout = QVBoxLayout(preview_card)
         preview_layout.setContentsMargins(16, 14, 16, 14)
         preview_layout.setSpacing(10)
@@ -349,9 +350,12 @@ class WorkspacePage(QWidget):
         self.detailStack.addWidget(cand_tab)
 
         preview_layout.addWidget(self.detailStack, 1)
-        body_row.addWidget(preview_card, 10)
+        self.bodySplitter.addWidget(preview_card)
+        self.bodySplitter.setStretchFactor(0, 13)
+        self.bodySplitter.setStretchFactor(1, 10)
+        self.bodySplitter.setSizes([640, 500])
 
-        root.addLayout(body_row, 1)
+        root.addWidget(self.bodySplitter, 1)
 
     def sync_from_config(self) -> None:
         """从全局配置同步快捷工具栏控件状态."""
@@ -760,8 +764,9 @@ class WorkspacePage(QWidget):
             for cand in res.candidates:
                 name = cand.song_info.artist_title() or cand.song_info.title or "未知"
                 src = cand.song_info.source.name
+                kind = describe_lyrics_timing_kind(cand.lyrics)
                 dur = cand.song_info.format_duration or "--:--"
-                self.candList.addItem(f"[{src}] {name}  {dur}")
+                self.candList.addItem(f"[{src} · {kind}] {name}  {dur}")
             if 0 <= res.selected_candidate_index < len(res.candidates):
                 self.candList.setCurrentRow(res.selected_candidate_index)
             self.btnApplyCand.setEnabled(True)
@@ -777,6 +782,7 @@ class WorkspacePage(QWidget):
             self.candScoreLabel.setText("")
             return
         cand = res.candidates[idx]
+        kind = describe_lyrics_timing_kind(cand.lyrics)
         if cand.verification:
             v = cand.verification
             pct = int(round(v.total_score * 100))
@@ -789,9 +795,9 @@ class WorkspacePage(QWidget):
             else:
                 track_txt = f"综合 {pct}%"
             ver_txt = "匹配通过" if v.is_match else v.reason
-            self.candScoreLabel.setText(f"{track_txt}  {ver_txt}")
+            self.candScoreLabel.setText(f"{kind} · {track_txt} · {ver_txt}")
         else:
-            self.candScoreLabel.setText(f"元数据匹配分 {int(round(cand.meta_score))}")
+            self.candScoreLabel.setText(f"{kind} · 元数据匹配分 {int(round(cand.meta_score))}")
 
     def _on_apply_candidate(self) -> None:
         if not (0 <= self._current_row < len(self._entries)):

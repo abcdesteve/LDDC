@@ -20,7 +20,12 @@ from LDDC.core.smart.aligner import AlignmentStats
 from LDDC.core.smart.asr_engines import DEFAULT_WHISPER_HF_MIRROR, ASREngineError, ASREngineType, ASRWord, transcribe_audio_with_fallback
 from LDDC.core.smart.audio_analyzer import AudioAnalysis, analyze_audio_loudness
 from LDDC.core.smart.lyrics_merger import MergeReport, merge_lyrics_union
-from LDDC.core.smart.lyrics_verifier import CandidateMatch, fetch_and_verify_candidates, parse_embedded_lyrics
+from LDDC.core.smart.lyrics_verifier import (
+    CandidateMatch,
+    fetch_and_verify_candidates,
+    is_lyrics_verbatim,
+    parse_embedded_lyrics,
+)
 from LDDC.core.song_info import inspect_embedded_lyrics, write_lyrics
 
 if TYPE_CHECKING:
@@ -193,9 +198,7 @@ def run_smart_alignment_for_song(
 
 
 def _has_verbatim_vocal(lyrics: Lyrics | None) -> bool:
-    if not lyrics:
-        return False
-    return lyrics.types.get("orig") == LyricsType.VERBATIM or lyrics.types.get("roma") == LyricsType.VERBATIM
+    return is_lyrics_verbatim(lyrics)
 
 
 def process_audio_song(
@@ -239,9 +242,8 @@ def process_audio_song(
                 # 严格过滤：只采纳通过版本一致性校验的候选，对不上绝不用！
                 verified = [(idx, c) for idx, c in enumerate(candidates) if c.verification and c.verification.is_match]
                 if verified:
-                    # 优先选带逐字的已校验版本
-                    verified_verbatim = [(idx, c) for idx, c in verified if _has_verbatim_vocal(c.lyrics)]
-                    chosen_idx, best = verified_verbatim[0] if verified_verbatim else verified[0]
+                    # 候选已按版本匹配度与温和逐字加分综合排序，避免低分逐字覆盖高分逐行
+                    chosen_idx, best = verified[0]
                     verified_crawled = best.lyrics
 
                     # 若双方至少有一侧已有逐字时间轴，直接做全轨道并集合并（并投影让 orig 与 roma 均逐字）

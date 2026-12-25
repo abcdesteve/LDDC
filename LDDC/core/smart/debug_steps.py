@@ -37,8 +37,10 @@ from LDDC.core.smart.lyrics_merger import MergeReport, merge_lyrics_union
 from LDDC.core.smart.lyrics_verifier import (
     CandidateMatch,
     _score_metadata,
+    describe_lyrics_timing_kind,
     parse_embedded_lyrics,
-    verify_lyrics_match,
+    rank_candidates,
+    score_and_tag_candidate,
 )
 from LDDC.core.smart.pipeline import PipelineConfig
 from LDDC.core.song_info import get_audio_file_infos, inspect_embedded_lyrics
@@ -420,29 +422,9 @@ def run_step_cloud_search(
         except (LyricsNotFoundError, Exception) as exc:
             return None, f"{cand_info.source.name}/{cand_info.title}: {exc}"
 
-        is_verbatim = lyr.types.get("orig") == LyricsType.VERBATIM or lyr.types.get("roma") == LyricsType.VERBATIM
-        has_ts = bool(lyr.get("ts"))
-        has_roma = bool(lyr.get("roma"))
-        tags: list[str] = [cand_info.source.name]
-        if is_verbatim:
-            tags.append("逐字")
-        if has_ts:
-            tags.append("翻译")
-        if has_roma:
-            tags.append("注音")
-        bonus = (12.0 if is_verbatim else 0.0) + (4.0 if has_ts else 0.0) + (2.0 if has_roma else 0.0)
-        final_score = (meta_score + bonus) / 100.0
-        return (
-            CandidateMatch(
-                song_info=cand_info,
-                lyrics=lyr,
-                meta_score=meta_score,
-                verification=None,
-                final_score=final_score,
-                tags_summary=tags,
-            ),
-            "",
-        )
+        cand = CandidateMatch(song_info=cand_info, lyrics=lyr, meta_score=meta_score)
+        score_and_tag_candidate(cand, embedded_lyrics=None)
+        return cand, ""
 
     candidates: list[CandidateMatch] = []
     if scored_songs:
@@ -458,13 +440,7 @@ def run_step_cloud_search(
                 except Exception as exc:
                     session.search_errors.append(str(exc))
 
-    candidates.sort(
-        key=lambda c: (
-            c.lyrics.types.get("orig") == LyricsType.VERBATIM or c.lyrics.types.get("roma") == LyricsType.VERBATIM,
-            c.final_score,
-        ),
-        reverse=True,
-    )
+    rank_candidates(candidates)
     session.candidates = candidates
     if candidates:
         session.selected_candidate_index = 0
@@ -534,32 +510,14 @@ def run_step_verify_match(session: SmartDebugSession, config: PipelineConfig) ->
     has_embedded_vocal = bool(emb and (emb.get("orig") or emb.get("roma")))
 
     for cand in session.candidates:
-        is_verbatim = cand.lyrics.types.get("orig") == LyricsType.VERBATIM or cand.lyrics.types.get("roma") == LyricsType.VERBATIM
-        has_ts = bool(cand.lyrics.get("ts"))
-        has_roma = bool(cand.lyrics.get("roma"))
-        if has_embedded_vocal and emb is not None:
-            ver = verify_lyrics_match(
-                emb,
-                cand.lyrics,
-                threshold=config.verify_threshold,
-                custom_credit_patterns=config.custom_credit_patterns,
-            )
-            cand.verification = ver
-            bonus = (0.08 if is_verbatim else 0.0) + (0.03 if has_ts else 0.0) + (0.03 if has_roma else 0.0)
-            cand.final_score = ver.total_score + bonus + (cand.meta_score / 1000.0)
-        else:
-            cand.verification = None
-            bonus = (12.0 if is_verbatim else 0.0) + (4.0 if has_ts else 0.0) + (2.0 if has_roma else 0.0)
-            cand.final_score = (cand.meta_score + bonus) / 100.0
+        score_and_tag_candidate(
+            cand,
+            embedded_lyrics=emb if has_embedded_vocal else None,
+            verify_threshold=config.verify_threshold,
+            custom_credit_patterns=config.custom_credit_patterns,
+        )
 
-    session.candidates.sort(
-        key=lambda c: (
-            bool(c.verification.is_match) if c.verification else True,
-            c.lyrics.types.get("orig") == LyricsType.VERBATIM or c.lyrics.types.get("roma") == LyricsType.VERBATIM,
-            c.final_score,
-        ),
-        reverse=True,
-    )
+    rank_candidates(session.candidates)
 
     matched_indices = [
         idx for idx, c in enumerate(session.candidates) if (c.verification.is_match if c.verification else True)
@@ -580,20 +538,21 @@ def run_step_verify_match(session: SmartDebugSession, config: PipelineConfig) ->
     for idx, cand in enumerate(session.candidates):
         si = cand.song_info
         tags = "/".join(cand.tags_summary)
+        kind = describe_lyrics_timing_kind(cand.lyrics)
         if cand.verification:
             v = cand.verification
             status = "PASS" if v.is_match else "REJECT"
             lines.append(
                 f"#{idx + 1} [{status}] [{tags}] {si.artist_title() or si.title}\n"
-                f"    原因: {v.reason} | 配对轨: {v.matched_track_pair} | 综合分: {v.total_score:.4f} "
-                f"(正文 {v.content_score:.4f}, 时间 {v.range_score:.4f})\n"
+                f"    类型: {kind} | 原因: {v.reason} | 配对轨: {v.matched_track_pair}\n"
+                f"    校验分: {v.total_score:.4f} (正文 {v.content_score:.4f}, 时间 {v.range_score:.4f}) | 综合排名分: {cand.final_score:.4f}\n"
                 f"    分轨分: orig={v.orig_score}, roma={v.roma_score}, cross={v.cross_phonetic_score} | 行比={v.line_count_ratio:.4f}\n"
                 f"    时间差(ms): 首句={v.first_ts_diff_ms}, 中位={v.median_line_diff_ms}, P90={v.p90_line_diff_ms}, "
                 f"尾句起点={v.end_ts_diff_ms}, 时长差={v.duration_diff_ms}",
             )
         else:
             lines.append(
-                f"#{idx + 1} [NO-EMB] [{tags}] {si.artist_title() or si.title} | 元数据分={cand.meta_score:.1f} | 综合={cand.final_score:.4f}",
+                f"#{idx + 1} [NO-EMB] [{tags}] {si.artist_title() or si.title} | 类型={kind} | 元数据分={cand.meta_score:.1f} | 综合排名分={cand.final_score:.4f}",
             )
 
     summary = (

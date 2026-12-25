@@ -27,11 +27,17 @@ from LDDC.core.smart import (
     ASREngineType,
     ASRResult,
     ASRWord,
+    CandidateMatch,
     DebugStepId,
     PipelineConfig,
     SmartDebugSession,
     debug_steps,
+    describe_lyrics_timing_kind,
+    is_lyrics_verbatim,
+    rank_candidates,
     run_debug_step,
+    score_and_tag_candidate,
+    verify_lyrics_match,
 )
 from LDDC.core.song_info import write_lyrics
 from LDDC.gui.components.karaoke_preview import compute_group_playback, parse_lrc_for_preview
@@ -283,6 +289,7 @@ def test_workspace_preview_and_dev_page_gui_smoke(tmp_path: Path, monkeypatch: p
     # 3. 验证拖入事件（dragEnter + dragMove）在工作台卡片、整页工作台和开发调试页均被接受
     from PySide6.QtCore import QMimeData, QPoint, Qt, QUrl
     from PySide6.QtGui import QDragEnterEvent, QDragMoveEvent
+    from PySide6.QtWidgets import QHeaderView
 
     mime = QMimeData()
     mime.setUrls([QUrl.fromLocalFile(str(wav_path))])
@@ -294,4 +301,104 @@ def test_workspace_preview_and_dev_page_gui_smoke(tmp_path: Path, monkeypatch: p
         assert ev_enter.isAccepted(), f"{widget} 应接受 dragEnterEvent"
         assert ev_move.isAccepted(), f"{widget} 应接受 dragMoveEvent"
 
+    # 4. 验证三张核心表格的所有列宽均可自由拖拽
+    for table in (win.workspacePage.table, win.devToolsPage.candTable, win.searchToolsPage.resultTable):
+        hdr = table.horizontalHeader()
+        assert not hdr.stretchLastSection()
+        for col in range(table.columnCount()):
+            assert hdr.sectionResizeMode(col) == QHeaderView.ResizeMode.Interactive
+
+    # 5. 验证播放器音量/静音控制以及释放句柄后重新加载不会停留在空源
+    player = win.workspacePage.previewPlayer
+    player.volumeSlider.setValue(70)
+    assert player._volume_pct == 70
+    player._toggle_mute()
+    assert player._muted is True
+    player._toggle_mute()
+    assert player._muted is False
+    player.release_audio()
+    player.load_audio(wav_path, fallback_duration_ms=2500)
+    if player._player is not None:
+        assert not player._player.source().isEmpty()
+
     win.close()
+
+
+class TestNonVerbatimAndPlainTextScoring:
+    def test_untimed_plaintext_candidate_rejected_against_timed_embedded(self) -> None:
+        song = SongInfo(Source.Local, title="传说", duration=20000)
+        embedded = Lyrics(song)
+        embedded["orig"] = LyricsData([
+            LyricsLine(1000, None, [LyricsWord(1000, None, "风从草原走过")]),
+            LyricsLine(5000, None, [LyricsWord(5000, None, "吹散多少传说")]),
+            LyricsLine(9000, None, [LyricsWord(9000, None, "留下的只有你的故事")]),
+            LyricsLine(13000, None, [LyricsWord(13000, None, "被酒和奶茶酿成了歌")]),
+        ])
+        embedded.types["orig"] = LyricsType.LINEBYLINE
+
+        plain_cand = Lyrics(SongInfo(Source.NE, title="传说", duration=20000))
+        plain_cand["orig"] = LyricsData([
+            LyricsLine(None, None, [LyricsWord(None, None, "风从草原走过")]),
+            LyricsLine(None, None, [LyricsWord(None, None, "吹散多少传说")]),
+            LyricsLine(None, None, [LyricsWord(None, None, "留下的只有你的故事")]),
+            LyricsLine(None, None, [LyricsWord(None, None, "被酒和奶茶酿成了歌")]),
+        ])
+        plain_cand.types["orig"] = LyricsType.PlainText
+
+        assert describe_lyrics_timing_kind(plain_cand) == "纯文本"
+        ver = verify_lyrics_match(embedded, plain_cand)
+        assert not ver.is_match
+        assert "缺少时间戳" in ver.reason
+        assert ver.range_score == 0.0
+
+    def test_high_accuracy_linebyline_beats_weak_verbatim_while_equal_prefers_verbatim(self) -> None:
+        song = SongInfo(Source.Local, title="草原", duration=20000)
+        emb = Lyrics(song)
+        emb["orig"] = LyricsData([
+            LyricsLine(1000, None, [LyricsWord(1000, None, "风从草原走过")]),
+            LyricsLine(5000, None, [LyricsWord(5000, None, "吹散多少传说")]),
+            LyricsLine(9000, None, [LyricsWord(9000, None, "留下的只有你的故事")]),
+            LyricsLine(13000, None, [LyricsWord(13000, None, "被酒和奶茶酿成了歌")]),
+        ])
+        emb.types["orig"] = LyricsType.LINEBYLINE
+
+        # 精确逐行候选（非逐字，内容和时间完全贴合）
+        exact_line = Lyrics(SongInfo(Source.NE, title="草原", duration=20000))
+        exact_line["orig"] = LyricsData([
+            LyricsLine(1000, 4000, [LyricsWord(1000, 4000, "风从草原走过")]),
+            LyricsLine(5000, 8000, [LyricsWord(5000, 8000, "吹散多少传说")]),
+            LyricsLine(9000, 12000, [LyricsWord(9000, 12000, "留下的只有你的故事")]),
+            LyricsLine(13000, 17000, [LyricsWord(13000, 17000, "被酒和奶茶酿成了歌")]),
+        ])
+        exact_line.types["orig"] = LyricsType.LINEBYLINE
+
+        # 偏差较大的逐字候选（整体慢 2.2 秒 + 部分错字，勉强过校验门限）
+        weak_verb = Lyrics(SongInfo(Source.KG, title="草原", duration=20000))
+        weak_verb["orig"] = LyricsData([
+            LyricsLine(3200, 5200, [LyricsWord(3200, 4200, "风从"), LyricsWord(4200, 5200, "荒原走过")]),
+            LyricsLine(7200, 9200, [LyricsWord(7200, 8200, "吹散"), LyricsWord(8200, 9200, "几段传说")]),
+            LyricsLine(11200, 13200, [LyricsWord(11200, 12200, "留下"), LyricsWord(12200, 13200, "只是你的故乡")]),
+            LyricsLine(15200, 17200, [LyricsWord(15200, 16200, "被酒"), LyricsWord(16200, 17200, "奶茶酿成歌")]),
+        ])
+        weak_verb.types["orig"] = LyricsType.VERBATIM
+
+        assert describe_lyrics_timing_kind(exact_line) == "逐行"
+        assert describe_lyrics_timing_kind(weak_verb) == "逐字"
+        assert not is_lyrics_verbatim(exact_line)
+        assert is_lyrics_verbatim(weak_verb)
+
+        c_line = score_and_tag_candidate(CandidateMatch(exact_line.info.songinfo, exact_line, meta_score=95.0), embedded_lyrics=emb)
+        c_weak = score_and_tag_candidate(CandidateMatch(weak_verb.info.songinfo, weak_verb, meta_score=85.0), embedded_lyrics=emb)
+        ranked = rank_candidates([c_weak, c_line])
+        assert ranked[0] is c_line
+        assert "逐行" in c_line.tags_summary
+        assert "逐字" in c_weak.tags_summary
+
+        # 无内嵌歌词时：元数据精准的逐行(98)应高于元数据低分逐字(55)，同等元数据(95)则逐字优先
+        c_noemb_line_hi = score_and_tag_candidate(CandidateMatch(exact_line.info.songinfo, exact_line, meta_score=98.0), embedded_lyrics=None)
+        c_noemb_verb_lo = score_and_tag_candidate(CandidateMatch(weak_verb.info.songinfo, weak_verb, meta_score=55.0), embedded_lyrics=None)
+        assert rank_candidates([c_noemb_verb_lo, c_noemb_line_hi])[0] is c_noemb_line_hi
+
+        c_noemb_line_eq = score_and_tag_candidate(CandidateMatch(exact_line.info.songinfo, exact_line, meta_score=95.0), embedded_lyrics=None)
+        c_noemb_verb_eq = score_and_tag_candidate(CandidateMatch(weak_verb.info.songinfo, weak_verb, meta_score=95.0), embedded_lyrics=None)
+        assert rank_candidates([c_noemb_line_eq, c_noemb_verb_eq])[0] is c_noemb_verb_eq

@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QHBoxLayout,
     QHeaderView,
+    QSplitter,
     QStackedWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -152,10 +153,11 @@ class SearchToolsPage(QWidget):
         bar_layout.addWidget(self.searchBtn)
         layout.addWidget(bar_card)
 
-        split = QHBoxLayout()
-        split.setSpacing(14)
+        self.searchSplitter = QSplitter(Qt.Orientation.Horizontal, page)
+        self.searchSplitter.setChildrenCollapsible(False)
+        self.searchSplitter.setHandleWidth(8)
 
-        left_card = CardWidget(page)
+        left_card = CardWidget(self.searchSplitter)
         ll = QVBoxLayout(left_card)
         ll.setContentsMargins(10, 10, 10, 10)
         self.resultTable = TableWidget(left_card)
@@ -165,23 +167,23 @@ class SearchToolsPage(QWidget):
         self.resultTable.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.resultTable.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.resultTable.verticalHeader().hide()
+        self.resultTable.verticalHeader().setDefaultSectionSize(34)
         self.resultTable.setBorderVisible(False)
         self.resultTable.setWordWrap(False)
+        self.resultTable.setHorizontalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        self.resultTable.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        self.resultTable.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         hdr = self.resultTable.horizontalHeader()
-        hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        hdr.setSectionResizeMode(1, QHeaderView.ResizeMode.Interactive)
-        hdr.setSectionResizeMode(2, QHeaderView.ResizeMode.Interactive)
-        hdr.setSectionResizeMode(3, QHeaderView.ResizeMode.Fixed)
-        hdr.setSectionResizeMode(4, QHeaderView.ResizeMode.Fixed)
-        self.resultTable.setColumnWidth(1, 120)
-        self.resultTable.setColumnWidth(2, 124)
-        self.resultTable.setColumnWidth(3, 74)
-        self.resultTable.setColumnWidth(4, 80)
+        hdr.setStretchLastSection(False)
+        hdr.setMinimumSectionSize(44)
+        for col, width in enumerate((190, 110, 120, 68, 72)):
+            hdr.setSectionResizeMode(col, QHeaderView.ResizeMode.Interactive)
+            self.resultTable.setColumnWidth(col, width)
         self.resultTable.itemSelectionChanged.connect(self._on_result_selected)
         ll.addWidget(self.resultTable, 1)
-        split.addWidget(left_card, 12)
+        self.searchSplitter.addWidget(left_card)
 
-        right_card = CardWidget(page)
+        right_card = CardWidget(self.searchSplitter)
         rl = QVBoxLayout(right_card)
         rl.setContentsMargins(16, 14, 16, 14)
         rl.setSpacing(10)
@@ -205,9 +207,12 @@ class SearchToolsPage(QWidget):
 
         self.searchHintLabel = CaptionLabel("", right_card)
         rl.addWidget(self.searchHintLabel)
-        split.addWidget(right_card, 10)
+        self.searchSplitter.addWidget(right_card)
+        self.searchSplitter.setStretchFactor(0, 12)
+        self.searchSplitter.setStretchFactor(1, 10)
+        self.searchSplitter.setSizes([600, 500])
 
-        layout.addLayout(split, 1)
+        layout.addWidget(self.searchSplitter, 1)
         return page
 
     def _on_search(self, keyword: str) -> None:
