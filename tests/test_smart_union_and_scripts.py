@@ -24,6 +24,8 @@ from LDDC.core.processor import (
     detect_text_language,
     format_enhanced_lrc,
     is_romanization_text,
+    latin_to_cyrillic_mongolian,
+    latin_to_traditional_mongolian,
     mongolian_to_latin,
     tibetan_to_phonetic,
     tibetan_to_wylie,
@@ -426,3 +428,68 @@ class TestOfflineScriptConverters:
         phonetic = tibetan_to_phonetic(tib)
         for token in ("khyö", "rang", "nga'i", "nang", "mi", "la", "wa"):
             assert token in phonetic, f"预期藏语注音包含 {token}，实际输出: {phonetic}"
+
+    def test_mongolian_latin_romanization_dedup_rehome_and_offline_hudum(self) -> None:
+        # 1. 蒙语拉丁注音不能误判为英文
+        sample = "sumeih zeregleend gegee anirlaad"
+        is_roma, score, _ = is_romanization_text(sample)
+        assert is_roma, f"蒙语拉丁注音应判为注音 (score={score})"
+        assert detect_text_language(sample) == DetectedLanguage.OTHER
+
+        # 2. 原文与注音同为蒙语拉丁注音时，合并与导出均自动去重，不输出两遍
+        emb = parse_embedded_lyrics(
+            "[00:16.48]sumeih zeregleend gegee anirlaad\n[00:16.48]朦胧的迷雾中闪耀着光芒",
+            SongInfo(Source.Local, title="蒙语样例", duration=30000),
+        )
+        assert set(emb.keys()) == {"roma", "ts"}
+
+        crawled = Lyrics(SongInfo(Source.QM, title="蒙语样例", duration=30000))
+        crawled["orig"] = LyricsData([
+            LyricsLine(
+                16480,
+                24030,
+                [
+                    LyricsWord(16480, 17320, "sumeih "),
+                    LyricsWord(17320, 20650, "zeregleend "),
+                    LyricsWord(20650, 21840, "gegee "),
+                    LyricsWord(21840, 24030, "anirlaad"),
+                ],
+            ),
+        ])
+        crawled.types["orig"] = LyricsType.VERBATIM
+        crawled["ts"] = LyricsData([LyricsLine(16480, 24030, [LyricsWord(16480, 24030, "朦胧的迷雾中闪耀着光芒")])])
+        crawled.types["ts"] = LyricsType.LINEBYLINE
+
+        merged, report = merge_lyrics_union(emb, crawled)
+        assert set(merged.keys()) == {"orig", "ts"}
+        assert "roma" not in merged
+        assert report.orig_verbatim is True
+
+        lrc_out, lang = format_enhanced_lrc(merged)
+        assert lang == DetectedLanguage.OTHER
+        out_lines = [ln for ln in lrc_out.splitlines() if ln.strip()]
+        assert len(out_lines) == 2
+        assert out_lines[0] == "[00:16.48]<00:16.48>sumeih <00:17.32>zeregleend <00:20.65>gegee <00:21.84>anirlaad<00:24.03>"
+        assert out_lines[1] == "[00:16.48]朦胧的迷雾中闪耀着光芒"
+
+        # 3. 若内嵌是真实西里尔蒙文原文，而云端误把拉丁注音放在 orig，合并时应归位成 orig + roma + ts
+        emb_cyr = parse_embedded_lyrics(
+            "[00:16.48]сүмэйх зэрэглээнд гэгээ анирлаад\n[00:16.48]朦胧的迷雾中闪耀着光芒",
+            SongInfo(Source.Local, title="蒙语样例", duration=30000),
+        )
+        assert set(emb_cyr.keys()) == {"orig", "ts"}
+        merged_full, report_full = merge_lyrics_union(emb_cyr, crawled)
+        assert set(merged_full.keys()) == {"orig", "ts", "roma"}
+        assert report_full.orig_verbatim and report_full.roma_verbatim
+
+        # 4. 离线蒙语拉丁注音 -> 西里尔 / 回鹘式传统蒙文，且安全保留逐字 <mm:ss.xx> 标签
+        cyr = latin_to_cyrillic_mongolian(sample)
+        assert "гэгээ" in cyr and "анирлаад" in cyr
+        hudum = latin_to_traditional_mongolian(sample)
+        assert any("\u1820" <= ch <= "\u1877" for ch in hudum)
+
+        enhanced_in = "[00:16.48]<00:16.48>sumeih <00:17.32>zeregleend <00:20.65>gegee <00:21.84>anirlaad<00:24.03>"
+        converted = convert_script_text(enhanced_in, ScriptConvertMode.MONGOL_LATIN_TO_TRAD)
+        assert converted.startswith("[00:16.48]<00:16.48>")
+        assert "<00:17.32>" in converted and "<00:20.65>" in converted and converted.endswith("<00:24.03>")
+        assert any("\u1820" <= ch <= "\u1877" for ch in converted)

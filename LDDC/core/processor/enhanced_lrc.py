@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import re
+from difflib import SequenceMatcher
 from enum import Enum
 from typing import TYPE_CHECKING
 
@@ -43,6 +44,19 @@ _OTHER_SCRIPT_RE = re.compile(r"[\u0400-\u04ff\u0600-\u06ff\u0e00-\u0e7f\u0900-\
 _LATIN_ASCII_RE = re.compile(r"[A-Za-z]")
 _LATIN_EXT_RE = re.compile(r"[À-ÖØ-öø-ÿĀ-ž]")
 _DOUBLE_ENHANCED_TS_RE = re.compile(r"<\d{1,3}:\d{2}(?:\.\d{1,3})?>(?=<\d{1,3}:\d{2}(?:\.\d{1,3})?>)")
+_DEDUP_NORM_RE = re.compile(r"[\s\W_]+", re.UNICODE)
+
+
+def _norm_for_dedup(text: str) -> str:
+    return _DEDUP_NORM_RE.sub("", text).lower()
+
+
+def _tracks_identical_text(lines_a: Sequence[LyricsLine], lines_b: Sequence[LyricsLine]) -> bool:
+    na = _norm_for_dedup("".join("".join(w.text for w in ln.words) for ln in lines_a))
+    nb = _norm_for_dedup("".join("".join(w.text for w in ln.words) for ln in lines_b))
+    if not na or not nb:
+        return False
+    return na == nb or SequenceMatcher(None, na, nb).ratio() >= 0.88
 
 
 def collapse_double_enhanced_timestamps(lrc_text: str) -> str:
@@ -224,6 +238,20 @@ def format_enhanced_lrc(
     if not available_langs:
         available_langs = present_keys
 
+    # 若原文(orig)与注音(roma)内容实质相同（例如仅抓到蒙语/外语拉丁注音），
+    # 省略重复的注音轨，将保留的一轨当作原文输出
+    if (
+        "orig" in available_langs
+        and "roma" in available_langs
+        and _tracks_identical_text(lyrics_dict["orig"], lyrics_dict["roma"])
+    ):
+        orig_v = _track_is_verbatim(lyrics, "orig", lyrics_dict["orig"])
+        roma_v = _track_is_verbatim(lyrics, "roma", lyrics_dict["roma"])
+        if roma_v and not orig_v:
+            lyrics_dict["orig"] = lyrics_dict["roma"]
+            lyrics.types["orig"] = LyricsType.VERBATIM
+        available_langs = [lang for lang in available_langs if lang != "roma"]
+
     # 选择主锚点轨道：优先 orig，无 orig 时以 roma（或第一个可用轨）作为主锚点
     primary_key = "orig" if "orig" in available_langs else ("roma" if "roma" in available_langs else available_langs[0])
     primary_lines = lyrics_dict[primary_key]
@@ -271,6 +299,7 @@ def format_enhanced_lrc(
         )
 
         # 按输出顺序依次输出：orig (逐字) -> ts (不逐字) -> roma (逐字)
+        orig_norm_line = _norm_for_dedup(pri_plain) if primary_key == "orig" else ""
         for lang in available_langs:
             if lang == primary_key:
                 cur_line = pri_line
@@ -279,6 +308,11 @@ def format_enhanced_lrc(
                 if mapped_i is None:
                     continue
                 cur_line = lyrics_dict[lang][mapped_i]
+
+            if lang == "roma" and orig_norm_line:
+                roma_plain = "".join(w.text for w in cur_line.words if w.text != "")
+                if _norm_for_dedup(roma_plain) == orig_norm_line:
+                    continue
 
             if lang == "ts":
                 formatted = _format_plain_synced_line(cur_line, line_start, ms_fmt)

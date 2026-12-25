@@ -16,11 +16,14 @@
 from __future__ import annotations
 
 import copy
+import re
 from dataclasses import dataclass, field
+from difflib import SequenceMatcher
 from typing import TYPE_CHECKING
 
 from LDDC.common.models import Lyrics, LyricsData, LyricsLine, LyricsType, LyricsWord, Source
 from LDDC.core.algorithm import find_closest_match
+from LDDC.core.processor.track_classifier import TrackScript, classify_track_script
 from LDDC.core.smart.aligner import AlignmentStats, align_lyrics_to_audio, tokenize_lyric_line
 
 if TYPE_CHECKING:
@@ -236,6 +239,56 @@ def _fallback_line_verbatim(lines: LyricsData) -> LyricsData:
     return project_verbatim_timestamps(LyricsData([]), lines)
 
 
+_NORM_COMPARE_RE = re.compile(r"[\s\W_]+", re.UNICODE)
+
+
+def _normalize_track_text(lines: Sequence[LyricsLine]) -> str:
+    joined = "".join("".join(w.text for w in ln.words) for ln in lines)
+    return _NORM_COMPARE_RE.sub("", joined).lower()
+
+
+def _tracks_text_equivalent(lines_a: Sequence[LyricsLine], lines_b: Sequence[LyricsLine]) -> bool:
+    """判断两条轨道（如 orig 与 roma）正文是否实质相同，防止同一注音被重复输出两次."""
+    norm_a = _normalize_track_text(lines_a)
+    norm_b = _normalize_track_text(lines_b)
+    if not norm_a or not norm_b:
+        return False
+    if norm_a == norm_b:
+        return True
+    return SequenceMatcher(None, norm_a, norm_b).ratio() >= 0.88
+
+
+def _rehome_misfiled_romanization(
+    embedded: Lyrics | None,
+    crawled: Lyrics | None,
+) -> tuple[Lyrics | None, Lyrics | None]:
+    """若一侧有真实非拉丁原文而另一侧误把拉丁注音放进了 orig，先归位到 roma，确保并集合并完整."""
+    if not embedded or not crawled:
+        return embedded, crawled
+
+    emb_orig = embedded.get("orig")
+    crw_orig = crawled.get("orig")
+    if not emb_orig or not crw_orig:
+        return embedded, crawled
+
+    emb_script = classify_track_script(emb_orig)
+    crw_script = classify_track_script(crw_orig)
+
+    if emb_script == TrackScript.NON_LATIN_OTHER and crw_script == TrackScript.ROMANIZATION and not crawled.get("roma"):
+        fixed_crw = copy.deepcopy(crawled)
+        fixed_crw["roma"] = fixed_crw.pop("orig")
+        fixed_crw.types["roma"] = fixed_crw.types.pop("orig", LyricsType.LINEBYLINE)
+        return embedded, fixed_crw
+
+    if crw_script == TrackScript.NON_LATIN_OTHER and emb_script == TrackScript.ROMANIZATION and not embedded.get("roma"):
+        fixed_emb = copy.deepcopy(embedded)
+        fixed_emb["roma"] = fixed_emb.pop("orig")
+        fixed_emb.types["roma"] = fixed_emb.types.pop("orig", LyricsType.LINEBYLINE)
+        return fixed_emb, crawled
+
+    return embedded, crawled
+
+
 def merge_lyrics_union(
     embedded: Lyrics | None,
     crawled: Lyrics | None,
@@ -253,6 +306,8 @@ def merge_lyrics_union(
     if base_info is None:
         msg = "embedded 和 crawled 不能同时为空"
         raise ValueError(msg)
+
+    embedded, crawled = _rehome_misfiled_romanization(embedded, crawled)
 
     merged = Lyrics(base_info)
     if crawled and crawled.tags:
@@ -309,6 +364,19 @@ def merge_lyrics_union(
 
     if not picked_tracks:
         return merged, report
+
+    # 若 orig 与 roma 正文实质相同（例如云端把蒙语拉丁注音放进 orig、本地或云端同时存在同文 roma），
+    # 去掉重复的 roma，仅保留质量更高的一份作为 orig，避免同一句歌词输出两遍
+    if "orig" in picked_tracks and "roma" in picked_tracks and _tracks_text_equivalent(picked_tracks["orig"], picked_tracks["roma"]):
+        orig_v = picked_verbatim.get("orig", False)
+        roma_v = picked_verbatim.get("roma", False)
+        if roma_v and not orig_v:
+            picked_tracks["orig"] = picked_tracks["roma"]
+            picked_verbatim["orig"] = True
+            report.track_sources["orig"] = report.track_sources.get("roma", report.track_sources.get("orig", "merged"))
+        picked_tracks.pop("roma", None)
+        picked_verbatim.pop("roma", None)
+        report.track_sources.pop("roma", None)
 
     # 2. 确定时间基准主轨（优先逐字 orig -> 逐字 roma -> 带时间 orig -> 带时间 roma -> 其他）
     if "orig" in picked_tracks and picked_verbatim.get("orig"):

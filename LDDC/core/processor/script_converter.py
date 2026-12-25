@@ -17,6 +17,8 @@ class ScriptConvertMode(Enum):
     MONGOL_CYR_TO_TRAD = "mongol_cyr_to_trad"  # 西里尔蒙文 -> 回鹘式传统蒙文
     MONGOL_TRAD_TO_CYR = "mongol_trad_to_cyr"  # 回鹘式传统蒙文 -> 西里尔蒙文
     MONGOL_TO_LATIN = "mongol_to_latin"  # 蒙文（西里尔/回鹘式） -> 拉丁注音
+    MONGOL_LATIN_TO_CYR = "mongol_latin_to_cyr"  # 蒙语拉丁注音 -> 西里尔蒙文（近似规则）
+    MONGOL_LATIN_TO_TRAD = "mongol_latin_to_trad"  # 蒙语拉丁注音 -> 回鹘式传统蒙文（近似规则）
     TIBETAN_TO_PHONETIC = "tibetan_to_phonetic"  # 藏文 -> 近似拉丁注音
     TIBETAN_TO_WYLIE = "tibetan_to_wylie"  # 藏文 -> 威利转写
 
@@ -104,6 +106,55 @@ _FEMININE_VOWELS = set("эөүе")
 
 _CYR_WORD_RE = re.compile(r"[А-Яа-яЁёӨөҮү]+")
 _TRAD_WORD_RE = re.compile(r"[\u1820-\u1877\u180B-\u180E\u202F]+")
+_LATIN_WORD_RE = re.compile(r"[A-Za-zÖöÜü']+")
+
+# 蒙语拉丁注音 -> 西里尔常用歌词词表（补充 ASCII 无重音拼写，如 kh/h, u/ü, o/ö）
+_MONGOL_LATIN_TO_CYR_DICT: dict[str, str] = {
+    "bi": "би", "chi": "чи", "ta": "та", "ter": "тэр", "ene": "энэ", "bid": "бид",
+    "minii": "миний", "chinii": "чиний", "manai": "манай", "tanai": "танай",
+    "mongol": "монгол", "khun": "хүн", "khün": "хүн", "hun": "хүн", "hün": "хүн",
+    "khair": "хайр", "hair": "хайр", "khairtai": "хайртай", "hairtai": "хайртай",
+    "zurkh": "зүрх", "zürkh": "зүрх", "zurh": "зүрх", "setgel": "сэтгэл",
+    "tenger": "тэнгэр", "gazar": "газар", "nar": "нар", "naran": "наран", "sar": "сар", "saran": "саран",
+    "od": "од", "salkhi": "салхи", "salhi": "салхи", "uul": "уул", "us": "ус", "gol": "гол", "tal": "тал",
+    "mori": "морь", "ger": "гэр", "eej": "ээж", "aav": "аав", "duu": "дуу", "duulakh": "дуулах",
+    "amidral": "амьдрал", "moroodol": "мөрөөдөл", "möröödöl": "мөрөөдөл",
+    "sain": "сайн", "baina": "байна", "saikhan": "сайхан", "saihan": "сайхан",
+    "ugui": "үгүй", "ügüi": "үгүй", "tiim": "тийм", "shono": "шөнө", "shönö": "шөнө",
+    "odor": "өдөр", "ödör": "өдөр", "ogloo": "өглөө", "öglöö": "өглөө", "oroi": "орой",
+    "tsag": "цаг", "jil": "жил", "zam": "зам", "nutag": "нутаг", "ekh": "эх", "oron": "орон",
+    "naiz": "найз", "nud": "нүд", "nüd": "нүд", "gar": "гар", "boroo": "бороо",
+    "tsas": "цас", "tsetseg": "цэцэг", "namar": "намар", "khavar": "хавар", "havar": "хавар",
+    "zun": "зун", "ovol": "өвөл", "övöl": "өвөл",
+    "gegee": "гэгээ", "gegeen": "гэгээн", "zeregleend": "зэрэглээнд", "zereglee": "зэрэглээ",
+    "anirlaad": "анирлаад", "anir": "анир", "sumeih": "сүмэйх", "sümeih": "сүмэйх",
+}
+
+_LATIN_TO_CYR_MULTI: tuple[tuple[str, str], ...] = (
+    ("shch", "щ"),
+    ("kh", "х"),
+    ("gh", "г"),
+    ("ch", "ч"),
+    ("sh", "ш"),
+    ("ts", "ц"),
+    ("dz", "з"),
+    ("ya", "я"),
+    ("ye", "е"),
+    ("yo", "ё"),
+    ("yu", "ю"),
+    ("ai", "ай"),
+    ("ei", "эй"),
+    ("oi", "ой"),
+    ("ui", "уй"),
+)
+
+_LATIN_TO_CYR_SINGLE: dict[str, str] = {
+    "a": "а", "b": "б", "c": "ц", "d": "д", "e": "э", "f": "ф", "g": "г",
+    "h": "х", "i": "и", "j": "ж", "k": "к", "l": "л", "m": "м", "n": "н",
+    "o": "о", "ö": "ө", "p": "п", "q": "ч", "r": "р", "s": "с", "t": "т",
+    "u": "у", "ü": "ү", "v": "в", "w": "в", "x": "ш", "y": "й", "z": "з",
+    "'": "ь",
+}
 
 # 回鹘式单字到西里尔基础映射
 _TRAD_CHAR_TO_CYR: dict[str, str] = {
@@ -466,8 +517,41 @@ def tibetan_to_phonetic(text: str) -> str:
     return re.sub(r" {2,}", " ", out).strip()
 
 
+def _convert_latin_word_to_cyrillic(word: str) -> str:
+    low = word.lower()
+    if low in _MONGOL_LATIN_TO_CYR_DICT:
+        return _MONGOL_LATIN_TO_CYR_DICT[low]
+
+    out: list[str] = []
+    i = 0
+    n = len(low)
+    while i < n:
+        matched = False
+        for src, dst in _LATIN_TO_CYR_MULTI:
+            if low.startswith(src, i):
+                out.append(dst)
+                i += len(src)
+                matched = True
+                break
+        if matched:
+            continue
+        out.append(_LATIN_TO_CYR_SINGLE.get(low[i], low[i]))
+        i += 1
+    return "".join(out)
+
+
+def latin_to_cyrillic_mongolian(text: str) -> str:
+    """将蒙语拉丁注音按离线近似规则转为西里尔蒙文."""
+    return _LATIN_WORD_RE.sub(lambda m: _convert_latin_word_to_cyrillic(m.group(0)), text)
+
+
+def latin_to_traditional_mongolian(text: str) -> str:
+    """将蒙语拉丁注音经西里尔过渡离线近似转为回鹘式传统蒙文（Hudum）."""
+    return cyrillic_to_traditional_mongolian(latin_to_cyrillic_mongolian(text))
+
+
 def convert_script_text(text: str, mode: ScriptConvertMode | str) -> str:
-    """统一脚本转换入口（按行安全保留 LRC 时间戳）."""
+    """统一脚本转换入口（安全保留行首 [mm:ss.xx] 与行内 <mm:ss.xx> 时间戳）."""
     conv = ScriptConvertMode.from_str(mode)
     if conv == ScriptConvertMode.NONE or not text:
         return text
@@ -476,16 +560,26 @@ def convert_script_text(text: str, mode: ScriptConvertMode | str) -> str:
         ScriptConvertMode.MONGOL_CYR_TO_TRAD: cyrillic_to_traditional_mongolian,
         ScriptConvertMode.MONGOL_TRAD_TO_CYR: traditional_to_cyrillic_mongolian,
         ScriptConvertMode.MONGOL_TO_LATIN: mongolian_to_latin,
+        ScriptConvertMode.MONGOL_LATIN_TO_CYR: latin_to_cyrillic_mongolian,
+        ScriptConvertMode.MONGOL_LATIN_TO_TRAD: latin_to_traditional_mongolian,
         ScriptConvertMode.TIBETAN_TO_PHONETIC: tibetan_to_phonetic,
         ScriptConvertMode.TIBETAN_TO_WYLIE: tibetan_to_wylie,
     }
     fn = fn_map[conv]
 
     ts_prefix_re = re.compile(r"^((?:\[\d{1,3}:\d{2}(?:\.\d{1,3})?\])+)(.*)$")
+    inline_tag_re = re.compile(r"(<\d{1,3}:\d{2}(?:\.\d{1,3})?>)")
+
+    def _convert_preserving_inline_tags(body: str) -> str:
+        if "<" not in body:
+            return fn(body)
+        parts = inline_tag_re.split(body)
+        return "".join(part if inline_tag_re.fullmatch(part) else fn(part) for part in parts)
+
     out_lines: list[str] = []
     for line in text.splitlines():
         if m := ts_prefix_re.match(line):
-            out_lines.append(m.group(1) + fn(m.group(2)))
+            out_lines.append(m.group(1) + _convert_preserving_inline_tags(m.group(2)))
         else:
-            out_lines.append(fn(line))
+            out_lines.append(_convert_preserving_inline_tags(line))
     return "\n".join(out_lines)

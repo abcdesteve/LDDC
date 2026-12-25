@@ -87,7 +87,14 @@ _CJK_ROMA_TOKEN_RE = re.compile(
     re.IGNORECASE,
 )
 _NON_ENGLISH_CLUSTER_RE = re.compile(
-    r"(?:^ng[aeiouöü']|^khy|^gyu|^ts[aeiouöü]|^dz[aeiouöü]|^zh[aeiou]|^qi|^xi|^xu|eo|eu|aa|uu|ii|kh[aeiouöü]|gh[aeiouöü]|ng'|a'i|o'i|u'i|e'i)",
+    r"(?:^ng[aeiouöü']|^khy|^gyu|^ts[aeiouöü]|^dz[aeiouöü]|^zh[aeiou]|^qi|^xi|^xu|"
+    r"eo|eu|aa|uu|ii|öö|üü|kh[aeiouöü]|gh[aeiouöü]|ng'|a'i|o'i|u'i|e'i)",
+    re.IGNORECASE,
+)
+# 蒙古语拉丁注音高频构词特征（长元音格尾/动词词尾与典型音节结构）
+_MONGOL_LATIN_CUE_RE = re.compile(
+    r"(?:[aeiouöü]nd$|(?:aa|ee|oo|uu|öö|üü)[dnlgrmst]?$|(?:aad|eed|ood|uud|aand|eend|oond|uund|uul|üül|tai|tei|toi|gui|güi|san|sen|son|sun|shig|eih|aih|oih|uih)$|"
+    r"^(?:zereg|gegee|anir|sumei|sümei|tenger|nutag|setgel|salhi|salkhi|boroo|tsetseg|naran|saran|khair|hair|zurh|zürkh|eej|aav|saikhan|saihan|baina|minii|chinii|manai|tanai|mongol|gazar|shono|shönö|odor|ödör|ogloo|öglöö|oroi|amidral|moroodol|möröödöl))",
     re.IGNORECASE,
 )
 _ENGLISH_MORPH_RE = re.compile(r"(?:ing|tion|sion|ment|ness|ful|less|able|ible|ght|ould|n't|'re|'ve|'ll|'d)$", re.IGNORECASE)
@@ -118,10 +125,12 @@ def is_romanization_text(text: str) -> tuple[bool, float, str]:
     tm_diacritic_hits = len(_TIBETAN_MONGOL_DIACRITIC_RE.findall(text))
     roma_token_hits = sum(1 for w in low_words if _CJK_ROMA_TOKEN_RE.fullmatch(w))
     non_en_cluster_hits = sum(1 for w in low_words if _NON_ENGLISH_CLUSTER_RE.search(w))
+    mongol_cue_hits = sum(1 for w in low_words if _MONGOL_LATIN_CUE_RE.search(w))
     hyphen_syllables = len(re.findall(r"[A-Za-z]{1,4}-[A-Za-z]{1,4}", text))
 
     roma_token_ratio = roma_token_hits / n
     cluster_ratio = non_en_cluster_hits / n
+    mongol_ratio = mongol_cue_hits / n
     avg_word_len = sum(len(w) for w in low_words) / n
 
     # 明确强信号：带声调拼音或密集藏/蒙附加符号
@@ -129,11 +138,16 @@ def is_romanization_text(text: str) -> tuple[bool, float, str]:
         return True, 0.96, "检测到声调拼音记号"
     if tm_diacritic_hits >= max(2, int(n * 0.12)) and en_ratio < 0.25:
         return True, 0.92, "检测到藏/蒙转写特征符号"
+    # 蒙语拉丁转写特征密集且无英文高频词
+    if mongol_cue_hits >= 2 and mongol_ratio >= 0.35 and en_ratio < 0.15 and en_morph_ratio < 0.15:
+        return True, round(min(0.95, 0.65 + mongol_ratio * 0.35), 4), "检测到蒙语拉丁注音特征"
 
     # 综合打分（正向偏向罗马音，负向偏向英文）
     score = 0.40
     score += roma_token_ratio * 0.65
     score += cluster_ratio * 0.55
+    if en_ratio < 0.15 and mongol_cue_hits > 0:
+        score += mongol_ratio * 0.50
     if tm_diacritic_hits > 0:
         score += min(0.28, tm_diacritic_hits * 0.12)
     if hyphen_syllables >= max(2, int(n * 0.15)):

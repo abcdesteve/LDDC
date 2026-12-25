@@ -79,6 +79,8 @@ _SCRIPT_ITEMS: list[tuple[str, ScriptConvertMode]] = [
     ("蒙文 西里尔→回鹘式", ScriptConvertMode.MONGOL_CYR_TO_TRAD),
     ("蒙文 回鹘式→西里尔", ScriptConvertMode.MONGOL_TRAD_TO_CYR),
     ("蒙文→拉丁注音", ScriptConvertMode.MONGOL_TO_LATIN),
+    ("蒙文 拉丁注音→回鹘式(近似)", ScriptConvertMode.MONGOL_LATIN_TO_TRAD),
+    ("蒙文 拉丁注音→西里尔(近似)", ScriptConvertMode.MONGOL_LATIN_TO_CYR),
     ("藏文→拉丁注音", ScriptConvertMode.TIBETAN_TO_PHONETIC),
     ("藏文→威利转写", ScriptConvertMode.TIBETAN_TO_WYLIE),
 ]
