@@ -13,7 +13,16 @@ from LDDC.common.logger import logger
 from LDDC.common.models import Lyrics, LyricsType, SearchType, SongInfo, Source
 from LDDC.core.api.lyrics import get_lyrics, search
 from LDDC.core.parser.cue import parse_cue
-from LDDC.core.smart import PipelineConfig, SongProcessResult, process_audio_song
+from LDDC.core.smart import (
+    ASREngineType,
+    DebugStepId,
+    PipelineConfig,
+    SmartDebugSession,
+    SongProcessResult,
+    StepExecutionResult,
+    process_audio_song,
+    run_debug_step,
+)
 from LDDC.core.song_info import AUDIO_FORMATS, get_audio_file_infos, inspect_embedded_lyrics, parse_drop_infos
 
 if TYPE_CHECKING:
@@ -265,3 +274,56 @@ class FetchLyricsWorker(QThread):
             self.finished_fetch.emit(lyr, "")
         except Exception as e:
             self.finished_fetch.emit(None, str(e))
+
+
+class DebugStepWorker(QThread):
+    """后台依次执行一个或多个智能匹配调试步骤，实时回传每步结果."""
+
+    step_started = Signal(object)  # DebugStepId
+    step_finished = Signal(object)  # StepExecutionResult
+    all_finished = Signal()
+
+    def __init__(
+        self,
+        session: SmartDebugSession,
+        steps: Sequence[DebugStepId],
+        config: PipelineConfig,
+        *,
+        audio_path: Path | None = None,
+        use_crawled_candidate: bool = True,
+        engine_override: ASREngineType | None = None,
+        fallback_enabled: bool | None = None,
+        parent=None,
+    ) -> None:
+        super().__init__(parent)
+        self._session = session
+        self._steps = list(steps)
+        self._config = config
+        self._audio_path = audio_path
+        self._use_crawled_candidate = use_crawled_candidate
+        self._engine_override = engine_override
+        self._fallback_enabled = fallback_enabled
+        self._cancelled = False
+
+    def cancel(self) -> None:
+        self._cancelled = True
+
+    def run(self) -> None:
+        for step in self._steps:
+            if self._cancelled:
+                break
+            self.step_started.emit(step)
+            res: StepExecutionResult = run_debug_step(
+                self._session,
+                step,
+                self._config,
+                audio_path=self._audio_path if step == DebugStepId.LOAD_EMBEDDED else None,
+                use_crawled_candidate=self._use_crawled_candidate,
+                engine_override=self._engine_override,
+                fallback_enabled=self._fallback_enabled,
+            )
+            self.step_finished.emit(res)
+            # 批量连跑时若步骤 1 失败则中止；ASR 失败仍允许步骤 6 降级到纯响度继续执行
+            if not res.success and step == DebugStepId.LOAD_EMBEDDED:
+                break
+        self.all_finished.emit()

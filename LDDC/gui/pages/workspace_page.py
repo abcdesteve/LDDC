@@ -57,7 +57,7 @@ from LDDC.core.smart import (
     save_processed_lyrics,
 )
 from LDDC.core.song_info import AUDIO_FORMATS
-from LDDC.gui.components import DropZoneCard, EmptyDropPlaceholder, bind_theme_bg
+from LDDC.gui.components import DropZoneCard, EmptyDropPlaceholder, LyricsPreviewPlayer, bind_theme_bg
 from LDDC.gui.workers import ProcessSongsWorker, ScanFilesWorker, TrackEntry
 
 if TYPE_CHECKING:
@@ -93,6 +93,7 @@ class WorkspacePage(QWidget):
     """主工作台：音频队列、智能逐字处理与增强型 LRC 实时预览."""
 
     configSynced = Signal()
+    sendToDebugRequested = Signal(object)  # Path | None
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -272,20 +273,31 @@ class WorkspacePage(QWidget):
         self.btnSaveCurrent.setEnabled(False)
         self.btnSaveCurrent.clicked.connect(self._on_save_current)
 
+        self.btnSendToDebug = TransparentToolButton(FluentIcon.DEVELOPER_TOOLS, preview_card)
+        self.btnSendToDebug.setToolTip("发送到开发调试页分步排查")
+        self.btnSendToDebug.setEnabled(False)
+        self.btnSendToDebug.clicked.connect(self._on_send_to_debug)
+
         title_row.addWidget(self.btnSingleMatch)
         title_row.addWidget(self.btnSmartAlign)
         title_row.addWidget(self.btnSaveCurrent)
+        title_row.addWidget(self.btnSendToDebug)
         preview_layout.addLayout(title_row)
 
         self.detailPivot = SegmentedWidget(preview_card)
-        self.detailPivot.addItem("preview", "歌词预览", onClick=lambda: self.detailStack.setCurrentIndex(0))
-        self.detailPivot.addItem("candidates", "候选版本", onClick=lambda: self.detailStack.setCurrentIndex(1))
-        self.detailPivot.setCurrentItem("preview")
+        self.detailPivot.addItem("play", "播放预览", onClick=lambda: self.detailStack.setCurrentIndex(0))
+        self.detailPivot.addItem("preview", "歌词文本", onClick=lambda: self.detailStack.setCurrentIndex(1))
+        self.detailPivot.addItem("candidates", "候选版本", onClick=lambda: self.detailStack.setCurrentIndex(2))
+        self.detailPivot.setCurrentItem("play")
         preview_layout.addWidget(self.detailPivot)
 
         self.detailStack = QStackedWidget(preview_card)
 
-        # 子页 0：增强型 LRC 预览与编辑
+        # 子页 0：音频同步播放 + 逐字/逐行变色预览
+        self.previewPlayer = LyricsPreviewPlayer(preview_card)
+        self.detailStack.addWidget(self.previewPlayer)
+
+        # 子页 1：增强型 LRC 预览与编辑
         preview_tab = QWidget(preview_card)
         pt_layout = QVBoxLayout(preview_tab)
         pt_layout.setContentsMargins(0, 4, 0, 0)
@@ -293,6 +305,7 @@ class WorkspacePage(QWidget):
 
         self.lyricsEditor = PlainTextEdit(preview_tab)
         self.lyricsEditor.setPlaceholderText("选择曲目并开始处理后，此处将显示生成的增强型 LRC 歌词，支持直接微调并保存")
+        self.lyricsEditor.textChanged.connect(self._on_lyrics_editor_changed)
         pt_layout.addWidget(self.lyricsEditor, 1)
 
         footer_row = QHBoxLayout()
@@ -305,7 +318,7 @@ class WorkspacePage(QWidget):
         pt_layout.addLayout(footer_row)
         self.detailStack.addWidget(preview_tab)
 
-        # 子页 1：爬取到的候选版本列表
+        # 子页 2：爬取到的候选版本列表
         cand_tab = QWidget(preview_card)
         ct_layout = QVBoxLayout(cand_tab)
         ct_layout.setContentsMargins(0, 4, 0, 0)
@@ -558,6 +571,8 @@ class WorkspacePage(QWidget):
         self._launch_processing([(self._current_row, entry.song_info)], force_smart=True)
 
     def _launch_processing(self, tasks: list[tuple[int, object]], *, force_smart: bool) -> None:
+        # 批处理写回内嵌歌词前释放播放预览句柄，防止 Windows 文件占用导致写入失败
+        self.previewPlayer.release_audio()
         config = self._build_pipeline_config(force_smart=force_smart)
         self.startBtn.setEnabled(False)
         self.stopBtn.setEnabled(True)
@@ -622,6 +637,7 @@ class WorkspacePage(QWidget):
     def _on_batch_finished(self, success_count: int, fail_count: int) -> None:
         self.startBtn.setEnabled(True)
         self.stopBtn.setEnabled(False)
+        self.previewPlayer.reload_current_audio()
         if fail_count == 0 and success_count > 0:
             InfoBar.success("处理完成", f"成功处理 {success_count} 首", duration=3000, parent=self, position=InfoBarPosition.TOP_RIGHT)
         elif success_count > 0:
@@ -642,7 +658,11 @@ class WorkspacePage(QWidget):
 
     def _clear_detail_panel(self) -> None:
         self.detailTitle.setText("未选择曲目")
+        self.lyricsEditor.blockSignals(True)
         self.lyricsEditor.clear()
+        self.lyricsEditor.blockSignals(False)
+        self.previewPlayer.load_audio(None)
+        self.previewPlayer.set_lyrics_text("")
         self.langLabel.setText("")
         self.lineCountLabel.setText("")
         self.candList.clear()
@@ -650,7 +670,18 @@ class WorkspacePage(QWidget):
         self.btnSingleMatch.setEnabled(False)
         self.btnSmartAlign.setEnabled(False)
         self.btnSaveCurrent.setEnabled(False)
+        self.btnSendToDebug.setEnabled(False)
         self.btnApplyCand.setEnabled(False)
+
+    def _on_lyrics_editor_changed(self) -> None:
+        self.previewPlayer.set_lyrics_text(self.lyricsEditor.toPlainText())
+
+    def _on_send_to_debug(self) -> None:
+        if 0 <= self._current_row < len(self._entries):
+            path = self._entries[self._current_row].song_info.path
+            if path and path.is_file():
+                self.previewPlayer.release_audio()
+                self.sendToDebugRequested.emit(path)
 
     def _refresh_detail_panel(self, row: int) -> None:
         if not (0 <= row < len(self._entries)):
@@ -662,10 +693,14 @@ class WorkspacePage(QWidget):
         self.detailTitle.setText(title)
         self.btnSingleMatch.setEnabled(True)
         self.btnSmartAlign.setEnabled(entry.embedded_type is not None)
+        self.btnSendToDebug.setEnabled(bool(song.path and song.path.is_file()))
+
+        self.previewPlayer.load_audio(song.path, fallback_duration_ms=song.duration)
 
         res = entry.result
+        display_text = ""
         if res and res.lrc_text:
-            self.lyricsEditor.setPlainText(res.lrc_text)
+            display_text = res.lrc_text
             self.btnSaveCurrent.setEnabled(True)
             if not res.success and res.message:
                 self.langLabel.setText(res.message)
@@ -675,15 +710,19 @@ class WorkspacePage(QWidget):
             line_cnt = len([ln for ln in res.lrc_text.splitlines() if ln.strip()])
             self.lineCountLabel.setText(f"共 {line_cnt} 行")
         elif entry.embedded_text:
-            self.lyricsEditor.setPlainText(entry.embedded_text)
+            display_text = entry.embedded_text
             self.btnSaveCurrent.setEnabled(True)
             self.langLabel.setText("当前显示原内嵌歌词")
             self.lineCountLabel.setText("")
         else:
-            self.lyricsEditor.clear()
             self.btnSaveCurrent.setEnabled(False)
             self.langLabel.setText(res.message if res and not res.success else "")
             self.lineCountLabel.setText("")
+
+        self.lyricsEditor.blockSignals(True)
+        self.lyricsEditor.setPlainText(display_text)
+        self.lyricsEditor.blockSignals(False)
+        self.previewPlayer.set_lyrics_text(display_text)
 
         # 刷新候选版本列表
         self.candList.clear()
@@ -737,10 +776,10 @@ class WorkspacePage(QWidget):
         res.selected_candidate_index = idx
         res.success = True
         self._rerender_entry(entry)
-        self.detailPivot.setCurrentItem("preview")
+        self.detailPivot.setCurrentItem("play")
         self.detailStack.setCurrentIndex(0)
         self._refresh_detail_panel(self._current_row)
-        InfoBar.success("已切换版本", "预览已更新，点击保存图标即可写入文件", duration=2400, parent=self, position=InfoBarPosition.TOP_RIGHT)
+        InfoBar.success("已切换版本", "预览已更新，可直接播放试听或点击保存写入文件", duration=2400, parent=self, position=InfoBarPosition.TOP_RIGHT)
 
     def _on_save_current(self) -> None:
         if not (0 <= self._current_row < len(self._entries)):
@@ -753,6 +792,7 @@ class WorkspacePage(QWidget):
             InfoBar.warning("无法保存", "当前曲目没有关联本地文件路径", duration=2400, parent=self, position=InfoBarPosition.TOP_RIGHT)
             return
 
+        self.previewPlayer.release_audio(entry.song_info.path)
         try:
             out_mode = _OUTPUT_OPTIONS[self.outputCombo.currentIndex()][1]
             lyrics_obj = entry.result.processed_lyrics if entry.result else None
@@ -773,8 +813,11 @@ class WorkspacePage(QWidget):
             InfoBar.success("保存成功", "歌词已按当前输出方式写入", duration=2200, parent=self, position=InfoBarPosition.TOP_RIGHT)
         except Exception as e:
             InfoBar.error("保存失败", str(e), duration=3500, parent=self, position=InfoBarPosition.TOP_RIGHT)
+        finally:
+            self.previewPlayer.reload_current_audio()
 
     def shutdown(self) -> None:
+        self.previewPlayer.shutdown()
         for worker in (self._scan_worker, self._proc_worker):
             if worker is not None and worker.isRunning():
                 worker.cancel()

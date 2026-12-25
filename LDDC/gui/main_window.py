@@ -10,7 +10,7 @@ from qfluentwidgets import FluentIcon, FluentWindow, NavigationItemPosition, The
 
 from LDDC.common.data.config import cfg
 from LDDC.common.thread import set_exited
-from LDDC.gui.pages import SearchToolsPage, SettingsPage, WorkspacePage
+from LDDC.gui.pages import DevToolsPage, SearchToolsPage, SettingsPage, WorkspacePage
 
 
 def apply_saved_theme() -> None:
@@ -45,19 +45,27 @@ class MainWindow(FluentWindow):
 
         self.workspacePage = WorkspacePage(self)
         self.searchToolsPage = SearchToolsPage(self)
+        self.devToolsPage = DevToolsPage(self)
         self.settingsPage = SettingsPage(self)
 
         # 工作台快捷配置与设置页双向同步
         self.workspacePage.configSynced.connect(self.settingsPage.sync_from_config)
+        self.workspacePage.sendToDebugRequested.connect(self._open_in_dev_tools)
         self.settingsPage.settingsChanged.connect(self.workspacePage.sync_from_config)
         self.settingsPage.settingsChanged.connect(self.searchToolsPage.rerender_search_preview)
+        self.settingsPage.settingsChanged.connect(self.devToolsPage.sync_from_config)
 
         self.addSubInterface(self.workspacePage, FluentIcon.MUSIC, "工作台", NavigationItemPosition.TOP)
         self.addSubInterface(self.searchToolsPage, FluentIcon.SEARCH, "搜索与整理", NavigationItemPosition.TOP)
+        self.addSubInterface(self.devToolsPage, FluentIcon.DEVELOPER_TOOLS, "开发调试", NavigationItemPosition.TOP)
         self.addSubInterface(self.settingsPage, FluentIcon.SETTING, "设置", NavigationItemPosition.BOTTOM)
 
         self.navigationInterface.setExpandWidth(180)
         self._center_on_screen()
+
+    def _open_in_dev_tools(self, audio_path: Path) -> None:
+        self.switchTo(self.devToolsPage)
+        self.devToolsPage.load_audio_file(audio_path, auto_load_step1=True)
 
     def _center_on_screen(self) -> None:
         screen = QApplication.primaryScreen()
@@ -71,4 +79,5 @@ class MainWindow(FluentWindow):
         set_exited()
         self.workspacePage.shutdown()
         self.searchToolsPage.shutdown()
+        self.devToolsPage.shutdown()
         super().closeEvent(event)
