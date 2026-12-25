@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QMimeData, Qt, Signal
-from PySide6.QtGui import QColor, QDragEnterEvent, QDropEvent, QPainter, QPen
+from PySide6.QtGui import QColor, QDragEnterEvent, QDragMoveEvent, QDropEvent, QPainter, QPen
 from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
 from qfluentwidgets import (
     BodyLabel,
@@ -30,7 +30,9 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
 
-def _is_supported_mime(mime: QMimeData) -> bool:
+def is_supported_drop_mime(mime: QMimeData | None) -> bool:
+    if mime is None:
+        return False
     formats = mime.formats()
     if (
         'application/x-qt-windows-mime;value="foobar2000_playable_location_format"' in formats
@@ -38,6 +40,22 @@ def _is_supported_mime(mime: QMimeData) -> bool:
     ):
         return True
     return mime.hasUrls()
+
+
+def clone_drop_mime(src: QMimeData) -> QMimeData:
+    """复制 QMimeData，避免事件结束后底层对象被 Qt 释放导致后台线程读取异常."""
+    cloned = QMimeData()
+    if src.hasUrls():
+        cloned.setUrls(src.urls())
+    if src.hasText():
+        cloned.setText(src.text())
+    for fmt in (
+        'application/x-qt-windows-mime;value="foobar2000_playable_location_format"',
+        'application/x-qt-windows-mime;value="ACL.FileURIs"',
+    ):
+        if fmt in src.formats():
+            cloned.setData(fmt, src.data(fmt))
+    return cloned
 
 
 class DropZoneCard(CardWidget):
@@ -51,9 +69,18 @@ class DropZoneCard(CardWidget):
         self._drag_active = False
 
     def dragEnterEvent(self, event: QDragEnterEvent) -> None:
-        if _is_supported_mime(event.mimeData()):
+        if is_supported_drop_mime(event.mimeData()):
             self._drag_active = True
             self.update()
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dragMoveEvent(self, event: QDragMoveEvent) -> None:
+        if is_supported_drop_mime(event.mimeData()):
+            if not self._drag_active:
+                self._drag_active = True
+                self.update()
             event.acceptProposedAction()
         else:
             event.ignore()
@@ -67,25 +94,12 @@ class DropZoneCard(CardWidget):
         self._drag_active = False
         self.update()
         src = event.mimeData()
-        if not _is_supported_mime(src):
+        if not is_supported_drop_mime(src):
             event.ignore()
             return
 
-        # 复制 QMimeData，避免事件结束后底层对象被 Qt 释放导致后台线程读取异常
-        cloned = QMimeData()
-        if src.hasUrls():
-            cloned.setUrls(src.urls())
-        if src.hasText():
-            cloned.setText(src.text())
-        for fmt in (
-            'application/x-qt-windows-mime;value="foobar2000_playable_location_format"',
-            'application/x-qt-windows-mime;value="ACL.FileURIs"',
-        ):
-            if fmt in src.formats():
-                cloned.setData(fmt, src.data(fmt))
-
         event.acceptProposedAction()
-        self.mimeDropped.emit(cloned)
+        self.mimeDropped.emit(clone_drop_mime(src))
 
     def paintEvent(self, event) -> None:
         super().paintEvent(event)

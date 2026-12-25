@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from PySide6.QtCore import QMimeData, Qt, Signal
-from PySide6.QtGui import QFont, QMouseEvent
+from PySide6.QtGui import QDragEnterEvent, QDragMoveEvent, QDropEvent, QFont, QMouseEvent
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -57,6 +57,8 @@ from LDDC.gui.components import (
     DropZoneCard,
     LyricsPreviewPlayer,
     bind_theme_bg,
+    clone_drop_mime,
+    is_supported_drop_mime,
     make_transparent_scroll_style,
 )
 from LDDC.gui.workers import DebugStepWorker
@@ -143,6 +145,7 @@ class DevToolsPage(QWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("devToolsPage")
+        self.setAcceptDrops(True)
         bind_theme_bg(self)
 
         self.session = SmartDebugSession()
@@ -261,6 +264,7 @@ class DevToolsPage(QWidget):
         # 子页 0：步骤详情文本
         self.detailEdit = PlainTextEdit(inspector_card)
         self.detailEdit.setReadOnly(True)
+        self.detailEdit.setAcceptDrops(False)
         mono = QFont("Consolas")
         mono.setPointSize(9)
         self.detailEdit.setFont(mono)
@@ -312,6 +316,7 @@ class DevToolsPage(QWidget):
 
         self.candPreviewEdit = PlainTextEdit(cand_page)
         self.candPreviewEdit.setReadOnly(True)
+        self.candPreviewEdit.setAcceptDrops(False)
         self.candPreviewEdit.setFont(mono)
         self.candPreviewEdit.setPlaceholderText("选中上方任意候选，可查看其原始歌词文本")
         cand_layout.addWidget(self.candPreviewEdit, 4)
@@ -377,6 +382,26 @@ class DevToolsPage(QWidget):
         )
         if file_path:
             self.load_audio_file(Path(file_path), auto_load_step1=True)
+
+    def dragEnterEvent(self, event: QDragEnterEvent) -> None:
+        if is_supported_drop_mime(event.mimeData()):
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dragMoveEvent(self, event: QDragMoveEvent) -> None:
+        if is_supported_drop_mime(event.mimeData()):
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dropEvent(self, event: QDropEvent) -> None:
+        src = event.mimeData()
+        if not is_supported_drop_mime(src):
+            event.ignore()
+            return
+        event.acceptProposedAction()
+        self._on_mime_dropped(clone_drop_mime(src))
 
     def _on_mime_dropped(self, mime: QMimeData) -> None:
         for url in mime.urls():

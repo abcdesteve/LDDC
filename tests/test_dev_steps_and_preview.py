@@ -280,4 +280,18 @@ def test_workspace_preview_and_dev_page_gui_smoke(tmp_path: Path, monkeypatch: p
     assert "preview_demo" in win.devToolsPage.detailEdit.toPlainText()
     assert len(win.devToolsPage.previewPlayer.lyricsView.canvas._groups) == 1
 
+    # 3. 验证拖入事件（dragEnter + dragMove）在工作台卡片、整页工作台和开发调试页均被接受
+    from PySide6.QtCore import QMimeData, QPoint, Qt, QUrl
+    from PySide6.QtGui import QDragEnterEvent, QDragMoveEvent
+
+    mime = QMimeData()
+    mime.setUrls([QUrl.fromLocalFile(str(wav_path))])
+    for widget in (win.workspacePage.dropCard, win.workspacePage, win.devToolsPage.fileDropCard, win.devToolsPage):
+        ev_enter = QDragEnterEvent(QPoint(20, 20), Qt.DropAction.CopyAction, mime, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+        ev_move = QDragMoveEvent(QPoint(25, 25), Qt.DropAction.CopyAction, mime, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+        QApplication.sendEvent(widget, ev_enter)
+        QApplication.sendEvent(widget, ev_move)
+        assert ev_enter.isAccepted(), f"{widget} 应接受 dragEnterEvent"
+        assert ev_move.isAccepted(), f"{widget} 应接受 dragMoveEvent"
+
     win.close()

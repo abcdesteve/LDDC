@@ -9,6 +9,8 @@ from LDDC.gui.components.fluent_widgets import (
     FluentLineEditSettingCard,
     FluentSwitchSettingCard,
     bind_theme_bg,
+    clone_drop_mime,
+    is_supported_drop_mime,
     make_transparent_scroll_style,
 )
 from LDDC.gui.components.karaoke_preview import (
@@ -35,7 +37,9 @@ __all__ = [
     "PreviewLine",
     "PreviewWord",
     "bind_theme_bg",
+    "clone_drop_mime",
     "compute_group_playback",
+    "is_supported_drop_mime",
     "make_transparent_scroll_style",
     "parse_lrc_for_preview",
 ]

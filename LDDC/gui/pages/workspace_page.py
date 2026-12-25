@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QMimeData, Qt, Signal
+from PySide6.QtGui import QDragEnterEvent, QDragMoveEvent, QDropEvent
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QFileDialog,
@@ -57,7 +58,14 @@ from LDDC.core.smart import (
     save_processed_lyrics,
 )
 from LDDC.core.song_info import AUDIO_FORMATS
-from LDDC.gui.components import DropZoneCard, EmptyDropPlaceholder, LyricsPreviewPlayer, bind_theme_bg
+from LDDC.gui.components import (
+    DropZoneCard,
+    EmptyDropPlaceholder,
+    LyricsPreviewPlayer,
+    bind_theme_bg,
+    clone_drop_mime,
+    is_supported_drop_mime,
+)
 from LDDC.gui.workers import ProcessSongsWorker, ScanFilesWorker, TrackEntry
 
 if TYPE_CHECKING:
@@ -98,6 +106,7 @@ class WorkspacePage(QWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("workspacePage")
+        self.setAcceptDrops(True)
         bind_theme_bg(self)
 
         self._entries: list[TrackEntry] = []
@@ -304,6 +313,7 @@ class WorkspacePage(QWidget):
         pt_layout.setSpacing(8)
 
         self.lyricsEditor = PlainTextEdit(preview_tab)
+        self.lyricsEditor.setAcceptDrops(False)
         self.lyricsEditor.setPlaceholderText("选择曲目并开始处理后，此处将显示生成的增强型 LRC 歌词，支持直接微调并保存")
         self.lyricsEditor.textChanged.connect(self._on_lyrics_editor_changed)
         pt_layout.addWidget(self.lyricsEditor, 1)
@@ -448,6 +458,26 @@ class WorkspacePage(QWidget):
         folder = QFileDialog.getExistingDirectory(self, "选择要扫描的音频文件夹")
         if folder:
             self._start_scan(paths=[Path(folder)])
+
+    def dragEnterEvent(self, event: QDragEnterEvent) -> None:
+        if is_supported_drop_mime(event.mimeData()):
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dragMoveEvent(self, event: QDragMoveEvent) -> None:
+        if is_supported_drop_mime(event.mimeData()):
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dropEvent(self, event: QDropEvent) -> None:
+        src = event.mimeData()
+        if not is_supported_drop_mime(src):
+            event.ignore()
+            return
+        event.acceptProposedAction()
+        self._on_mime_dropped(clone_drop_mime(src))
 
     def _on_mime_dropped(self, mime: QMimeData) -> None:
         self._start_scan(mime=mime)
