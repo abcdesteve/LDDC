@@ -58,6 +58,7 @@ from LDDC.core.song_info import AUDIO_FORMATS
 from LDDC.gui.components import (
     DropZoneCard,
     LyricsPreviewPlayer,
+    SilenceVisualizationWidget,
     bind_theme_bg,
     clone_drop_mime,
     is_supported_drop_mime,
@@ -258,7 +259,8 @@ class DevToolsPage(QWidget):
         self.inspectorPivot = SegmentedWidget(inspector_card)
         self.inspectorPivot.addItem("detail", "步骤详情", onClick=lambda: self.inspectorStack.setCurrentIndex(0))
         self.inspectorPivot.addItem("candidates", "候选校验表", onClick=lambda: self.inspectorStack.setCurrentIndex(1))
-        self.inspectorPivot.addItem("player", "播放预览", onClick=lambda: self.inspectorStack.setCurrentIndex(2))
+        self.inspectorPivot.addItem("silence_viz", "静音可视化", onClick=lambda: self.inspectorStack.setCurrentIndex(2))
+        self.inspectorPivot.addItem("player", "播放预览", onClick=lambda: self.inspectorStack.setCurrentIndex(3))
         self.inspectorPivot.setCurrentItem("detail")
         insp_layout.addWidget(self.inspectorPivot)
 
@@ -338,7 +340,33 @@ class DevToolsPage(QWidget):
         cand_layout.addWidget(self.candSplitter, 1)
         self.inspectorStack.addWidget(cand_page)
 
-        # 子页 2：同步音频播放 + 逐字变色预览
+        # 子页 2：静音片段分析与原歌词蓝黄/红字可视化对比
+        viz_page = QWidget(inspector_card)
+        viz_layout = QVBoxLayout(viz_page)
+        viz_layout.setContentsMargins(0, 4, 0, 0)
+        viz_layout.setSpacing(6)
+
+        viz_top = QHBoxLayout()
+        viz_top.setSpacing(8)
+        viz_top.addWidget(CaptionLabel("对比歌词", viz_page))
+        self.vizSourceCombo = ComboBox(viz_page)
+        self.vizSourceCombo.addItem("原内嵌歌词 (步骤 1)")
+        self.vizSourceCombo.addItem("合并对齐歌词 (步骤 6)")
+        self.vizSourceCombo.addItem("最终增强歌词 (步骤 7)")
+        self.vizSourceCombo.addItem("选定云端候选 (步骤 2/3)")
+        self.vizSourceCombo.setFixedWidth(180)
+        self.vizSourceCombo.currentIndexChanged.connect(self._refresh_silence_visualization)
+        viz_top.addWidget(self.vizSourceCombo)
+        self.vizSourceHint = CaptionLabel("点击歌词/波形或双击下方表格可跳转听歌核对", viz_page)
+        viz_top.addWidget(self.vizSourceHint, 1)
+        viz_layout.addLayout(viz_top)
+
+        self.silenceVizWidget = SilenceVisualizationWidget(viz_page)
+        self.silenceVizWidget.seekRequested.connect(self._on_viz_seek_requested)
+        viz_layout.addWidget(self.silenceVizWidget, 1)
+        self.inspectorStack.addWidget(viz_page)
+
+        # 子页 3：同步音频播放 + 逐字变色预览
         player_page = QWidget(inspector_card)
         player_layout = QVBoxLayout(player_page)
         player_layout.setContentsMargins(0, 4, 0, 0)
@@ -387,6 +415,7 @@ class DevToolsPage(QWidget):
         self.previewPlayer.load_audio(path)
         self.previewPlayer.set_lyrics_text("")
         self.previewSourceLabel.setText("当前预览：暂无歌词")
+        self.silenceVizWidget.clear()
         self._refresh_inspector()
         if auto_load_step1 and path.is_file():
             self._launch_steps([DebugStepId.LOAD_EMBEDDED])
@@ -501,6 +530,7 @@ class DevToolsPage(QWidget):
         self.btnClearCand.setEnabled(False)
         self.previewPlayer.set_lyrics_text("")
         self.previewSourceLabel.setText("当前预览：暂无歌词")
+        self.silenceVizWidget.clear()
         self._refresh_inspector()
 
     def _launch_steps(self, steps: list[DebugStepId]) -> None:
@@ -537,6 +567,14 @@ class DevToolsPage(QWidget):
             DebugStepId.POST_PROCESS,
         ):
             self._refresh_playback_preview()
+        if res.step in (
+            DebugStepId.LOAD_EMBEDDED,
+            DebugStepId.AUDIO_LOUDNESS,
+            DebugStepId.VERIFY_MATCH,
+            DebugStepId.MERGE_ALIGN,
+            DebugStepId.POST_PROCESS,
+        ):
+            self._refresh_silence_visualization()
         if res.step == self._selected_step:
             self._refresh_inspector()
 
@@ -544,6 +582,7 @@ class DevToolsPage(QWidget):
         self._set_controls_busy(False)
         self._refresh_inspector()
         self._refresh_playback_preview()
+        self._refresh_silence_visualization()
 
     def _on_select_step(self, step: DebugStepId) -> None:
         self._selected_step = step
@@ -633,13 +672,41 @@ class DevToolsPage(QWidget):
         self.session.set_selected_candidate(idx)
         self._update_selected_cand_caption()
         self._refresh_playback_preview()
+        self._refresh_silence_visualization()
         InfoBar.success("已切换合并候选", f"步骤 6 将使用候选 #{idx + 1}", duration=2200, parent=self, position=InfoBarPosition.TOP_RIGHT)
 
     def _on_clear_candidate(self) -> None:
         self.session.set_selected_candidate(-1)
         self._update_selected_cand_caption()
         self._refresh_playback_preview()
+        self._refresh_silence_visualization()
         InfoBar.info("已清除合并候选", "步骤 6 将仅使用原内嵌歌词与音频对齐", duration=2200, parent=self, position=InfoBarPosition.TOP_RIGHT)
+
+    def _pick_viz_lyrics(self):
+        idx = self.vizSourceCombo.currentIndex()
+        cand = self.session.get_selected_candidate()
+        choices = [
+            self.session.embedded_lyrics,
+            self.session.merged_lyrics,
+            self.session.final_lyrics,
+            cand.lyrics if cand is not None else None,
+        ]
+        chosen = choices[idx] if 0 <= idx < len(choices) else None
+        if chosen is not None:
+            return chosen
+        for item in choices:
+            if item is not None:
+                return item
+        return None
+
+    def _refresh_silence_visualization(self) -> None:
+        if self.session.audio_analysis is None:
+            self.silenceVizWidget.clear()
+            return
+        self.silenceVizWidget.update_comparison(self._pick_viz_lyrics(), self.session.audio_analysis)
+
+    def _on_viz_seek_requested(self, ms: int) -> None:
+        self.previewPlayer.seek_to(ms, auto_play=True)
 
     def _refresh_playback_preview(self) -> None:
         dur = self.session.song_info.duration if self.session.song_info else None

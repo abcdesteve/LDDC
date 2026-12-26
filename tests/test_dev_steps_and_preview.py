@@ -27,10 +27,13 @@ from LDDC.core.smart import (
     ASREngineType,
     ASRResult,
     ASRWord,
+    AudioAnalysis,
     CandidateMatch,
+    CutHighlightRole,
     DebugStepId,
     PipelineConfig,
     SmartDebugSession,
+    compare_lyrics_with_silence,
     debug_steps,
     describe_lyrics_timing_kind,
     is_lyrics_verbatim,
@@ -41,6 +44,7 @@ from LDDC.core.smart import (
 )
 from LDDC.core.song_info import write_lyrics
 from LDDC.gui.components.karaoke_preview import compute_group_playback, parse_lrc_for_preview
+from LDDC.gui.components.silence_viz_widget import render_colored_lyrics_html
 
 
 def _make_voiced_wav(path: Path, duration_sec: float = 3.0, sr: int = 16000) -> None:
@@ -240,7 +244,7 @@ class TestSmartDebugStepsPipeline:
 def test_workspace_preview_and_dev_page_gui_smoke(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """离屏验证工作台同步播放预览与开发调试页分步交互."""
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
-    from PySide6.QtWidgets import QApplication
+    from PySide6.QtWidgets import QApplication, QHeaderView
 
     from LDDC.gui.main_window import MainWindow
     from LDDC.gui.workers import TrackEntry
@@ -279,17 +283,26 @@ def test_workspace_preview_and_dev_page_gui_smoke(tmp_path: Path, monkeypatch: p
     app.processEvents()
     assert len(win.devToolsPage._step_cards) == 7
 
-    # 同步执行步骤 1 并回填检查器
+    # 同步执行步骤 1 与步骤 4 并验证静音可视化联动与表格列宽可拖拽
     r1 = run_debug_step(win.devToolsPage.session, DebugStepId.LOAD_EMBEDDED, win.devToolsPage._build_pipeline_config(), audio_path=wav_path)
     win.devToolsPage._on_step_finished(r1)
+    r4 = run_debug_step(win.devToolsPage.session, DebugStepId.AUDIO_LOUDNESS, win.devToolsPage._build_pipeline_config())
+    win.devToolsPage._on_step_finished(r4)
     app.processEvents()
     assert "preview_demo" in win.devToolsPage.detailEdit.toPlainText()
     assert len(win.devToolsPage.previewPlayer.lyricsView.canvas._groups) == 1
+    assert win.devToolsPage.silenceVizWidget._report is not None
+    assert win.devToolsPage.silenceVizWidget.timeTable.rowCount() >= 1
+    for mode_idx in (1, 2, 0):
+        win.devToolsPage.silenceVizWidget.filterCombo.setCurrentIndex(mode_idx)
+        app.processEvents()
+    viz_hdr = win.devToolsPage.silenceVizWidget.timeTable.horizontalHeader()
+    for col in range(win.devToolsPage.silenceVizWidget.timeTable.columnCount()):
+        assert viz_hdr.sectionResizeMode(col) == QHeaderView.ResizeMode.Interactive
 
     # 3. 验证拖入事件（dragEnter + dragMove）在工作台卡片、整页工作台和开发调试页均被接受
     from PySide6.QtCore import QMimeData, QPoint, Qt, QUrl
     from PySide6.QtGui import QDragEnterEvent, QDragMoveEvent
-    from PySide6.QtWidgets import QHeaderView
 
     mime = QMimeData()
     mime.setUrls([QUrl.fromLocalFile(str(wav_path))])
@@ -402,3 +415,104 @@ class TestNonVerbatimAndPlainTextScoring:
         c_noemb_line_eq = score_and_tag_candidate(CandidateMatch(exact_line.info.songinfo, exact_line, meta_score=95.0), embedded_lyrics=None)
         c_noemb_verb_eq = score_and_tag_candidate(CandidateMatch(weak_verb.info.songinfo, weak_verb, meta_score=95.0), embedded_lyrics=None)
         assert rank_candidates([c_noemb_line_eq, c_noemb_verb_eq])[0] is c_noemb_verb_eq
+
+
+class TestSilenceVisualizationAnalyzer:
+    @staticmethod
+    def _make_mock_analysis(
+        speech_segments: list[tuple[int, int]],
+        silence_gaps: list[tuple[int, int]],
+        duration_ms: int = 5000,
+    ) -> AudioAnalysis:
+        import numpy as np
+
+        frames = max(10, duration_ms // 10)
+        return AudioAnalysis(
+            sample_rate=16000,
+            duration_ms=duration_ms,
+            hop_ms=10.0,
+            rms_db=np.full(frames, -20.0, dtype=np.float32),
+            onset_strength=np.zeros(frames, dtype=np.float32),
+            active_mask=np.ones(frames, dtype=bool),
+            speech_segments=speech_segments,
+            silence_gaps=silence_gaps,
+        )
+
+    def test_verbatim_blue_yellow_alternation_and_red_misaligned_word(self) -> None:
+        # 两段有声 [500, 1500] 和 [2000, 3000]，中间静音 [1500, 2000]
+        analysis = self._make_mock_analysis(
+            speech_segments=[(500, 1500), (2000, 3000)],
+            silence_gaps=[(0, 500), (1500, 2000), (3000, 4000)],
+            duration_ms=4000,
+        )
+        song = SongInfo(Source.Local, title="切割测试", duration=4000)
+
+        # 1. 完美切割：两句分别落入第 0 段(蓝) 与 第 1 段(黄)
+        perfect = Lyrics(song)
+        perfect["orig"] = LyricsData([
+            LyricsLine(500, 1500, [LyricsWord(500, 1000, "风"), LyricsWord(1000, 1500, "起")]),
+            LyricsLine(2000, 3000, [LyricsWord(2000, 2500, "花"), LyricsWord(2500, 3000, "落")]),
+        ])
+        perfect.types["orig"] = LyricsType.VERBATIM
+        rep_ok = compare_lyrics_with_silence(perfect, analysis)
+        assert rep_ok.misaligned_tokens == 0
+        assert [t.role for t in rep_ok.lines[0].tokens] == [CutHighlightRole.BLUE, CutHighlightRole.BLUE]
+        assert [t.role for t in rep_ok.lines[1].tokens] == [CutHighlightRole.YELLOW, CutHighlightRole.YELLOW]
+
+        # 2. 错位切割：“错”字落在静音 [1500, 2000] 内，“割”字横跨静音被切开 -> 标红
+        bad = Lyrics(song)
+        bad["orig"] = LyricsData([
+            LyricsLine(
+                500,
+                2800,
+                [
+                    LyricsWord(500, 1100, "好"),
+                    LyricsWord(1550, 1950, "错"),  # 完全落入静音
+                    LyricsWord(2100, 2700, "稳"),
+                ],
+            ),
+            LyricsLine(
+                1200,
+                2400,
+                [
+                    LyricsWord(1200, 2300, "割"),  # 前后有声、中间被 [1500, 2000] 静音切开
+                ],
+            ),
+        ])
+        bad.types["orig"] = LyricsType.VERBATIM
+        rep_bad = compare_lyrics_with_silence(bad, analysis)
+        assert rep_bad.misaligned_tokens >= 2
+        assert rep_bad.lines[0].tokens[0].role == CutHighlightRole.BLUE
+        assert rep_bad.lines[0].tokens[1].role == CutHighlightRole.RED
+        assert rep_bad.lines[0].tokens[2].role == CutHighlightRole.YELLOW
+
+        html = render_colored_lyrics_html(rep_bad, dark=False)
+        assert "#1D4ED8" in html  # 蓝
+        assert "#92400E" in html  # 黄
+        assert "#DC2626" in html  # 红
+
+    def test_plain_lrc_natural_break_blue_yellow_and_midword_red(self) -> None:
+        analysis = self._make_mock_analysis(
+            speech_segments=[(500, 1400), (1900, 2800)],
+            silence_gaps=[(0, 500), (1400, 1900), (2800, 3500)],
+            duration_ms=3500,
+        )
+        song = SongInfo(Source.Local, title="逐行测试", duration=3500)
+
+        # 带空格自然分隔的逐行歌词 -> 蓝黄完美交替，无标红
+        lyr_natural = Lyrics(song)
+        lyr_natural["orig"] = LyricsData([LyricsLine(500, 2800, [LyricsWord(500, 2800, "风起 花落")])])
+        lyr_natural.types["orig"] = LyricsType.LINEBYLINE
+        rep_nat = compare_lyrics_with_silence(lyr_natural, analysis)
+        roles_nat = [t.role for t in rep_nat.lines[0].tokens]
+        assert CutHighlightRole.BLUE in roles_nat
+        assert CutHighlightRole.YELLOW in roles_nat
+        assert CutHighlightRole.RED not in roles_nat
+
+        # 句首落在静音段 (100ms 远早于 500ms 人声起点) -> 首字标红
+        lyr_early = Lyrics(song)
+        lyr_early["orig"] = LyricsData([LyricsLine(100, 1400, [LyricsWord(100, 1400, "过早起唱")])])
+        lyr_early.types["orig"] = LyricsType.LINEBYLINE
+        rep_early = compare_lyrics_with_silence(lyr_early, analysis)
+        assert rep_early.lines[0].has_misalignment
+        assert rep_early.lines[0].tokens[0].role == CutHighlightRole.RED

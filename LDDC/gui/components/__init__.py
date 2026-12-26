@@ -22,6 +22,10 @@ from LDDC.gui.components.karaoke_preview import (
     compute_group_playback,
     parse_lrc_for_preview,
 )
+from LDDC.gui.components.silence_viz_widget import (
+    SilenceVisualizationWidget,
+    render_colored_lyrics_html,
+)
 
 __all__ = [
     "CustomRegexDialog",
@@ -36,10 +40,12 @@ __all__ = [
     "PreviewGroup",
     "PreviewLine",
     "PreviewWord",
+    "SilenceVisualizationWidget",
     "bind_theme_bg",
     "clone_drop_mime",
     "compute_group_playback",
     "is_supported_drop_mime",
     "make_transparent_scroll_style",
     "parse_lrc_for_preview",
+    "render_colored_lyrics_html",
 ]
